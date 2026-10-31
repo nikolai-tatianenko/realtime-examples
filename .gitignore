@@ -1,2 +1,13 @@
 node_modules
 .env
+.env.local
+.turbo
+dist
+.next
+coverage
+reports
+*.tsbuildinfo
+apps/chat-server/data
+.remember
+.playwright-mcp
+.jellybot

@@ -1,10 +1,32 @@
 {
-  "name": "websocket_projects",
-  "version": "1.0.0",
-  "description": "",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
+  "name": "realtime-examples",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Realtime web examples: typed WebSocket protocols, Node servers, Vite and Next.js clients.",
+  "license": "ISC",
   "author": "Nikolai Tatianenko",
-  "license": "ISC"
+  "packageManager": "pnpm@10.28.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev --concurrency=12",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.35.0",
+    "@vitest/coverage-v8": "^5.0.5",
+    "eslint": "^9.35.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.3.0",
+    "prettier": "3.6.2",
+    "turbo": "2.5.8",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.43.0"
+  }
 }
