@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chatMessageInputSchema, isCellId, tableClientMessageSchema } from "./index";
+import {
+  awarenessStateSchema,
+  chatMessageInputSchema,
+  docPeerSchema,
+  isCellId,
+  roomFromPath,
+  tableClientMessageSchema,
+} from "./index";
 
 describe("chat input", () => {
   it("trims and accepts a valid message", () => {
@@ -33,5 +40,38 @@ describe("table protocol", () => {
     expect(tableClientMessageSchema.safeParse({ type: "edit", cell: "B999", value: "x", author: "ann" }).success).toBe(
       false,
     );
+  });
+});
+
+describe("doc rooms", () => {
+  it.each([
+    ["/lobby", "lobby"],
+    ["/team-1?token=x", "team-1"],
+  ])("extracts the room from %s", (path, room) => expect(roomFromPath(path)).toBe(room));
+
+  it.each(["/", "", "/../etc/passwd", "/Upper", "/a/b", "/" + "x".repeat(65)])("rejects %j", (path) =>
+    expect(roomFromPath(path)).toBeNull(),
+  );
+  it("rejects an undefined path", () => expect(roomFromPath(undefined)).toBeNull());
+});
+
+describe("doc awareness", () => {
+  it("accepts a hex colour and a normal name", () => {
+    expect(docPeerSchema.safeParse({ name: "ann", color: "#a1B2c3" }).success).toBe(true);
+  });
+
+  it.each([
+    [{ name: "ann", color: "red" }],
+    [{ name: "ann", color: "#fff" }],
+    [{ name: "ann", color: "#ffffff; background: url(//evil.test/x)" }],
+    [{ name: "", color: "#ffffff" }],
+    [{ name: "x".repeat(33), color: "#ffffff" }],
+  ])("rejects peer %j", (peer) => expect(docPeerSchema.safeParse(peer).success).toBe(false));
+
+  it("allows user + cursor and nothing else", () => {
+    const user = { name: "ann", color: "#ffffff" };
+    expect(awarenessStateSchema.safeParse({ user, cursor: { anchor: {}, head: {} } }).success).toBe(true);
+    expect(awarenessStateSchema.safeParse({ user, cursor: null }).success).toBe(true);
+    expect(awarenessStateSchema.safeParse({ user, admin: true }).success).toBe(false);
   });
 });

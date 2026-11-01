@@ -11,3 +11,4 @@ apps/chat-server/data
 .remember
 .playwright-mcp
 .jellybot
+apps/doc-server/data
