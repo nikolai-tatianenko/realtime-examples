@@ -8,3 +8,4 @@ coverage
 reports
 *.tsbuildinfo
 apps/chat-server/data
+apps/doc-server/data

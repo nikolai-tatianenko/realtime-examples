@@ -113,4 +113,20 @@ describe("table server", () => {
     sockets.push(good);
     await new Promise<void>((resolve) => good.once("open", () => resolve()));
   });
+
+  it("documents last-write-wins: the earlier of two concurrent edits to one cell is lost", async () => {
+    const port = await boot();
+    const ann = await connect(port);
+    const bob = await connect(port);
+    await Promise.all([ann.next("welcome"), bob.next("welcome")]);
+
+    ann.edit("A1", "ann's text");
+    bob.edit("A1", "bob's text"); // sent before bob has seen ann's edit
+    await Promise.all([ann.next("cell"), bob.next("cell")]);
+
+    const late = await connect(port);
+    const { cells } = await late.next("welcome");
+    expect(Object.values(cells)).toHaveLength(1); // one cell, one value: somebody's work is gone
+    expect(["ann's text", "bob's text"]).toContain(cells.A1!.value);
+  });
 });
