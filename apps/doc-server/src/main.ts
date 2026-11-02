@@ -7,6 +7,7 @@ const server = await startDocServer({
   host,
   allowedOrigins: (process.env.ALLOWED_ORIGINS ?? "http://localhost:5174").split(",").map((o) => o.trim()),
   dataDir: resolve(process.env.DOC_DATA_DIR ?? "./data"),
+  limits: { trustProxy: process.env.TRUST_PROXY === "1" },
 });
 console.log(`[doc] listening on ws://${host}:${server.port}`);
 
