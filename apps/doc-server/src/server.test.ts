@@ -6,20 +6,22 @@ import * as encoding from "lib0/encoding";
 import WebSocket from "ws";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
-import { startDocServer } from "./server";
+import { normalizeAddress, startDocServer, type DocServerLimits } from "./server";
 
 const ORIGIN = "http://app.test";
 const servers: Array<{ close: () => Promise<void> }> = [];
 const providers: WebsocketProvider[] = [];
+const sockets2: WebSocket[] = [];
 
 afterEach(async () => {
   providers.splice(0).forEach((p) => p.destroy());
+  sockets2.splice(0).forEach((ws) => ws.terminate());
   await Promise.all(servers.splice(0).map((s) => s.close()));
 });
 
-async function boot(dataDir?: string, port = 0) {
+async function boot(dataDir?: string, port = 0, limits?: Partial<DocServerLimits>) {
   const dir = dataDir ?? (await mkdtemp(join(tmpdir(), "doc-")));
-  const server = await startDocServer({ port, allowedOrigins: [ORIGIN], dataDir: dir });
+  const server = await startDocServer({ port, allowedOrigins: [ORIGIN], dataDir: dir, limits });
   servers.push(server);
   return { server, dir };
 }
@@ -212,6 +214,254 @@ describe("doc server", () => {
       expect(await closeCode(ws)).toBe(1008);
     });
 
+    it("lets a client echo everyone it sees (no-ops do not count against the identity cap)", async () => {
+      const { server } = await boot();
+      const peers = Array.from({ length: 5 }, () => client(server.port));
+      await Promise.all(peers.map((p) => synced(p.provider)));
+      peers.forEach((p, i) => p.provider.awareness.setLocalStateField("user", { name: `p${i}`, color: "#ff0000" }));
+      const watcher = peers[0]!;
+      await expect.poll(() => watcher.provider.awareness.getStates().size).toBe(5);
+
+      const ws = await raw(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+      // What y-websocket does on receiving a room's presence: send all of it back, unchanged.
+      const echo = [...watcher.provider.awareness.getStates()].map(([id, state]) => ({
+        id,
+        state,
+        clock: watcher.provider.awareness.meta.get(id)!.clock,
+      }));
+      ws.send(awarenessFrame(echo));
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(closed).toBe(false);
+    });
+
+    it("limits how many distinct ids one connection can cycle through over its lifetime", async () => {
+      const { server } = await boot();
+      const ws = await raw(server.port);
+
+      // Add then remove each id: the per-moment cap never trips, but every id leaves a clock in server memory.
+      for (let id = 2000; id < 2009; id++) {
+        ws.send(awarenessFrame([{ id, clock: 1, state: { user } }]));
+        ws.send(awarenessFrame([{ id, clock: 2, state: null }]));
+      }
+
+      expect(await closeCode(ws)).toBe(1008);
+    });
+
+    it("lets a connection reuse the same id as often as it likes", async () => {
+      const { server } = await boot();
+      const ws = await raw(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+
+      for (let clock = 1; clock < 40; clock += 2) {
+        ws.send(awarenessFrame([{ id: 3000, clock, state: { user } }]));
+        ws.send(awarenessFrame([{ id: 3000, clock: clock + 1, state: null }]));
+      }
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(closed).toBe(false);
+    });
+
+    it("bounds the whole room, not just each socket", async () => {
+      const { server } = await boot(undefined, 0, { maxAwarenessIdsPerRoom: 3 });
+      const a = await raw(server.port);
+      const b = await raw(server.port);
+
+      a.send(awarenessFrame([4001, 4002].map((id) => ({ id, state: { user } }))));
+      b.send(awarenessFrame([{ id: 4003, state: { user } }])); // the room is now at its limit of 3
+      const refused = closeCode(b);
+      await new Promise((r) => setTimeout(r, 100));
+      b.send(awarenessFrame([{ id: 4004, state: { user } }]));
+
+      expect(await refused).toBe(1008);
+    });
+
+    it("forgets the clock of a removed id after its TTL", async () => {
+      const { server } = await boot(undefined, 0, { metaTtlMs: 100, metaSweepMs: 40 });
+      const ws = await raw(server.port);
+      for (const id of [4101, 4102, 4103]) {
+        ws.send(awarenessFrame([{ id, clock: 1, state: { user } }]));
+        ws.send(awarenessFrame([{ id, clock: 2, state: null }]));
+      }
+      await expect.poll(() => server.stats("lobby").removedClocks).toBe(3);
+
+      await expect.poll(() => server.stats("lobby").removedClocks, { timeout: 2000 }).toBe(0);
+    });
+
+    it("evicts the oldest removed clocks beyond the limit, and cycling ids cannot lock honest users out", async () => {
+      const { server } = await boot(undefined, 0, { maxRemovedClocksPerRoom: 2, maxAwarenessIdsPerRoom: 3 });
+      const attacker = await raw(server.port);
+      for (let id = 4301; id <= 4306; id++) {
+        attacker.send(awarenessFrame([{ id, clock: 1, state: { user } }]));
+        attacker.send(awarenessFrame([{ id, clock: 2, state: null }]));
+      }
+      await expect.poll(() => server.stats("lobby").connections).toBe(1);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(server.stats("lobby").removedClocks).toBeLessThanOrEqual(2);
+
+      // The room's live capacity is untouched by all that history: an honest user still gets in.
+      const honest = await raw(server.port);
+      let closed = false;
+      honest.once("close", () => (closed = true));
+      honest.send(awarenessFrame([{ id: 4400, state: { user } }]));
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(closed).toBe(false);
+      expect(server.stats("lobby").liveIds).toBe(1);
+
+      // ...and a user whose removal clock was evicted can still echo that removal without being disconnected.
+      honest.send(awarenessFrame([{ id: 4301, clock: 2, state: null }]));
+      await new Promise((r) => setTimeout(r, 150));
+      expect(closed).toBe(false);
+    });
+
+    it("keeps a removed id's clock until the TTL, so honest echoes of the removal are still harmless", async () => {
+      const { server } = await boot(undefined, 0, { metaTtlMs: 60_000, metaSweepMs: 40 });
+      const ws = await raw(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+      ws.send(awarenessFrame([{ id: 4201, clock: 1, state: { user } }]));
+      ws.send(awarenessFrame([{ id: 4201, clock: 2, state: null }]));
+      await new Promise((r) => setTimeout(r, 200)); // several sweeps, far inside the TTL
+
+      ws.send(awarenessFrame([{ id: 4201, clock: 2, state: null }])); // another client echoing the removal
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(closed).toBe(false);
+    });
+
+    const open = (port: number, room = "lobby", headers: Record<string, string> = {}) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/${room}`, { origin: ORIGIN, headers });
+      sockets2.push(ws);
+      return ws;
+    };
+    const opened = (ws: WebSocket) => new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    it("does not let one address fill a room", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIpPerRoom: 2, trustProxy: true });
+      const a1 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.1" });
+      const a2 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.1" });
+      await Promise.all([opened(a1), opened(a2)]);
+
+      const a3 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.1" });
+      expect(await closeCode(a3)).toBe(1013);
+
+      const other = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.2" }); // a different source still gets in
+      await opened(other);
+      expect(other.readyState).toBe(WebSocket.OPEN);
+    });
+
+    it("ignores X-Forwarded-For unless told to trust the proxy (a client cannot pick its own address)", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIpPerRoom: 2 });
+      const a1 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.1" });
+      const a2 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.2" });
+      await Promise.all([opened(a1), opened(a2)]);
+
+      const a3 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.3" });
+
+      expect(await closeCode(a3)).toBe(1013);
+    });
+
+    it("counts ::ffff:a.b.c.d and a.b.c.d as the same client", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIpPerRoom: 2, trustProxy: true });
+      const a1 = open(server.port, "lobby", { "x-forwarded-for": "10.0.0.1" });
+      const a2 = open(server.port, "lobby", { "x-forwarded-for": "::ffff:10.0.0.1" });
+      await Promise.all([opened(a1), opened(a2)]);
+
+      expect(await closeCode(open(server.port, "lobby", { "x-forwarded-for": "::ffff:a00:1" }))).toBe(1013);
+    });
+
+    it("groups IPv6 clients by /64, so rotating the low bits does not dodge the limit", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIpPerRoom: 2, trustProxy: true });
+      const a1 = open(server.port, "lobby", { "x-forwarded-for": "2001:db8:1:2::1" });
+      const a2 = open(server.port, "lobby", { "x-forwarded-for": "2001:db8:1:2:aaaa:bbbb:cccc:dddd" });
+      await Promise.all([opened(a1), opened(a2)]);
+
+      expect(await closeCode(open(server.port, "lobby", { "x-forwarded-for": "2001:db8:1:2:1:2:3:4" }))).toBe(1013);
+      const elsewhere = open(server.port, "lobby", { "x-forwarded-for": "2001:db8:1:3::1" }); // another /64
+      await opened(elsewhere);
+      expect(elsewhere.readyState).toBe(WebSocket.OPEN);
+    });
+
+    it("ignores an X-Forwarded-For that is not an IP address and uses the socket's", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIpPerRoom: 2, trustProxy: true });
+      const a1 = open(server.port, "lobby", { "x-forwarded-for": "junk-1" });
+      const a2 = open(server.port, "lobby", { "x-forwarded-for": "junk-2" });
+      await Promise.all([opened(a1), opened(a2)]);
+
+      expect(await closeCode(open(server.port, "lobby", { "x-forwarded-for": "junk-3" }))).toBe(1013);
+    });
+
+    it("limits one address across all rooms, and frees the slot when a connection closes", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerIp: 2 });
+      const a1 = open(server.port, "one");
+      const a2 = open(server.port, "two");
+      await Promise.all([opened(a1), opened(a2)]);
+
+      expect(await closeCode(open(server.port, "three"))).toBe(1013);
+      expect(server.stats("three").connections).toBe(0); // a refused socket leaves no empty room behind
+
+      a1.close();
+      await expect.poll(() => server.stats("one").connections).toBe(0);
+      const again = open(server.port, "three");
+      await opened(again);
+      expect(again.readyState).toBe(WebSocket.OPEN);
+    });
+
+    it("closes a connection that never completes the sync handshake, but not one that does", async () => {
+      const { server } = await boot(undefined, 0, { handshakeTimeoutMs: 150 });
+      const silent = open(server.port);
+      const honest = client(server.port);
+      await synced(honest.provider);
+
+      expect(await closeCode(silent)).toBe(1008);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(honest.provider.wsconnected).toBe(true);
+    });
+
+    it("turns away connections beyond the per-room limit", async () => {
+      const { server } = await boot(undefined, 0, { maxConnectionsPerRoom: 2 });
+      await raw(server.port);
+      await raw(server.port);
+
+      const third = new WebSocket(`ws://127.0.0.1:${server.port}/lobby`, { origin: ORIGIN });
+
+      expect(await closeCode(third)).toBe(1013);
+    });
+
+    it("drops removals of ids the server has never seen: no disconnect, no clock written to memory", async () => {
+      const { server } = await boot();
+      const ws = await raw(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+
+      // Honest clients echo removals; an attacker can make them look unknown by evicting clocks. Refusing would
+      // kick the honest ones, so the entries are stripped from the frame before y-protocols sees them.
+      ws.send(awarenessFrame([{ id: 777, clock: 1_000_000, state: null }]));
+      ws.send(
+        awarenessFrame([
+          { id: 778, clock: 5, state: { user } },
+          { id: 779, clock: 9, state: null },
+        ]),
+      );
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(closed).toBe(false);
+      expect(server.stats("lobby")).toMatchObject({ liveIds: 1, removedClocks: 0 }); // 778 applied, 777/779 dropped
+    });
+
+    it("refuses a frame with an absurd number of entries", async () => {
+      const { server } = await boot();
+      const ws = await raw(server.port);
+
+      ws.send(awarenessFrame(Array.from({ length: 257 }, (_, i) => ({ id: 10_000 + i, state: null }))));
+
+      expect(await closeCode(ws)).toBe(1008);
+    });
+
     it("still accepts a normal user + cursor update", async () => {
       const { server } = await boot();
       const ws = await raw(server.port);
@@ -223,5 +473,27 @@ describe("doc server", () => {
 
       expect(closed).toBe(false);
     });
+  });
+});
+
+describe("normalizeAddress", () => {
+  it.each([
+    ["1.2.3.4", "1.2.3.4"],
+    ["::ffff:1.2.3.4", "1.2.3.4"],
+    ["::ffff:0102:0304", "1.2.3.4"],
+    ["::FFFF:1.2.3.4", "1.2.3.4"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["2001:db8:1:2::1", "2001:db8:1:2::/64"],
+    ["2001:DB8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"],
+    [" 10.0.0.1 ", "10.0.0.1"],
+  ])("%s -> %s", (input, key) => expect(normalizeAddress(input)).toBe(key));
+
+  it.each(["", undefined, "junk", "999.1.1.1", "1.2.3", "2001:db8::zz"])("rejects %j", (input) =>
+    expect(normalizeAddress(input)).toBeNull(),
+  );
+
+  it("keeps different /64s apart", () => {
+    expect(normalizeAddress("2001:db8:1:2::1")).not.toBe(normalizeAddress("2001:db8:1:3::1"));
   });
 });
