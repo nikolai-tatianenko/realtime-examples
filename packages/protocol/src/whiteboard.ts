@@ -43,9 +43,14 @@ const shapeSchema = z.object({
   h: coord,
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   z: z.number().finite(),
+  // Cut to the cap (and to whole x,y pairs) BEFORE validating, so a million-number array costs no more than a
+  // full-size stroke and a bad value past the cap cannot reject an otherwise valid stroke.
   points: z
-    .array(coord)
-    .transform((p) => p.slice(0, BOARD_LIMITS.maxPoints * 2))
+    .preprocess((p) => {
+      if (!Array.isArray(p)) return p;
+      const length = Math.min(p.length, BOARD_LIMITS.maxPoints * 2);
+      return p.slice(0, length - (length % 2));
+    }, z.array(coord))
     .optional(),
   text: z
     .string()
@@ -53,11 +58,17 @@ const shapeSchema = z.object({
     .optional(),
 });
 
-/** Validates an untrusted shape read from the shared document; returns a safe copy or `null`. */
+/**
+ * Validates an untrusted shape read from the shared document; returns a safe copy or `null`.
+ * `points` is kept only on a `pen` and `text` only on a `note`; anywhere else they are dropped.
+ */
 export function parseShape(id: string, raw: unknown): Shape | null {
   const parsed = shapeSchema.safeParse(raw);
   if (!parsed.success) return null;
-  const shape: Shape = { id, ...parsed.data };
+  const { points, text, ...rest } = parsed.data;
+  const shape: Shape = { id, ...rest };
+  if (rest.type === "pen" && points) shape.points = points;
+  if (rest.type === "note" && text !== undefined) shape.text = text;
   return shape;
 }
 
