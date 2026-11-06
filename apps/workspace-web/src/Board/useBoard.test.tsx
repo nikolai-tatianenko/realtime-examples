@@ -1,0 +1,565 @@
+import { act, renderHook } from "@testing-library/react";
+import { BOARD_LIMITS, type DocPeer } from "@realtime/protocol";
+import { addShape, createBoard, observeShapes, readShapes, updateShape, type Board } from "@realtime/whiteboard";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
+import { useBoard } from "./useBoard";
+
+const me: DocPeer = { name: "Ada", color: "#aa3300" };
+let board: Board;
+let awareness: Awareness;
+
+beforeEach(() => {
+  const doc = new Y.Doc();
+  board = createBoard(doc);
+  awareness = new Awareness(doc);
+  awareness.setLocalState({ user: me });
+});
+afterEach(() => vi.useRealTimers());
+
+const setup = () => renderHook(() => useBoard(board, awareness, me));
+
+describe("useBoard drawing", () => {
+  it("creates exactly one rectangle on pointer-up, none before", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("rect"));
+    act(() => result.current.handlers.onPointerDown({ x: 300, y: 200 }));
+    act(() => result.current.handlers.onPointerMove({ x: 100, y: 120 }));
+    expect(readShapes(board)).toHaveLength(0);
+    expect(result.current.draftShape).toMatchObject({ type: "rect", x: 100, y: 120, w: 200, h: 80 });
+    act(() => result.current.handlers.onPointerUp({ x: 100, y: 120 }));
+    expect(readShapes(board)).toMatchObject([{ type: "rect", x: 100, y: 120, w: 200, h: 80, color: me.color }]);
+    expect(result.current.shapes).toHaveLength(1);
+    expect(result.current.draftShape).toBeNull();
+  });
+
+  it("keeps an arrow's direction as signed width and height", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("arrow"));
+    act(() => result.current.handlers.onPointerDown({ x: 300, y: 300 }));
+    act(() => result.current.handlers.onPointerUp({ x: 200, y: 250 }));
+    expect(readShapes(board)).toMatchObject([{ type: "arrow", x: 300, y: 300, w: -100, h: -50 }]);
+  });
+
+  it("does not create a shape from a click without a drag", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("ellipse"));
+    act(() => result.current.handlers.onPointerDown({ x: 10, y: 10 }));
+    act(() => result.current.handlers.onPointerUp({ x: 10, y: 10 }));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("keeps a pen stroke local while drawing and commits one shape on pointer-up", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 50, y: 60 }));
+    act(() => result.current.handlers.onPointerMove({ x: 70, y: 40 }));
+    act(() => result.current.handlers.onPointerMove({ x: 90, y: 80 }));
+    expect(result.current.draftStroke).toEqual([50, 60, 70, 40, 90, 80]);
+    expect(board.shapes.size).toBe(0);
+    act(() => result.current.handlers.onPointerUp({ x: 90, y: 80 }));
+    expect(result.current.draftStroke).toBeNull();
+    expect(readShapes(board)).toMatchObject([
+      { type: "pen", x: 50, y: 40, w: 40, h: 40, points: [0, 20, 20, 0, 40, 40] },
+    ]);
+  });
+
+  it("turns a click with the pen into a dot", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 5, y: 6 }));
+    act(() => result.current.handlers.onPointerUp({ x: 5, y: 6 }));
+    expect(readShapes(board)).toMatchObject([{ type: "pen", points: [0, 0, 0, 0] }]);
+  });
+
+  it("splits a stroke over the point limit into several shapes", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    const count = BOARD_LIMITS.maxPoints + 500;
+    for (let i = 1; i < count; i++) act(() => result.current.handlers.onPointerMove({ x: i % 1500, y: 10 + (i % 7) }));
+    act(() => result.current.handlers.onPointerUp({ x: 1, y: 1 }));
+    const shapes = readShapes(board);
+    expect(shapes.length).toBeGreaterThan(1);
+    for (const s of shapes) expect(s.points!.length / 2).toBeLessThanOrEqual(BOARD_LIMITS.maxPoints);
+  });
+
+  it("commits every chunk of a split stroke in one transaction (one observer call, one undo step)", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    for (let i = 1; i < BOARD_LIMITS.maxPoints + 500; i++) {
+      act(() => result.current.handlers.onPointerMove({ x: i % 1500, y: 10 + (i % 7) }));
+    }
+    board.undo.clear();
+    const calls = vi.fn();
+    const stop = observeShapes(board, calls);
+    act(() => result.current.handlers.onPointerUp({ x: 1, y: 1 }));
+    stop();
+    expect(readShapes(board).length).toBeGreaterThan(1);
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect(board.undo.undoStack).toHaveLength(1);
+  });
+
+  it.each(["pen", "rect"] as const)("discards a %s drag on cancel without committing", (tool) => {
+    const { result } = setup();
+    act(() => result.current.setTool(tool));
+    act(() => result.current.handlers.onPointerDown({ x: 50, y: 60 }));
+    act(() => result.current.handlers.onPointerMove({ x: 150, y: 160 }));
+    act(() => result.current.handlers.onPointerCancel());
+    expect(result.current.draftStroke).toBeNull();
+    expect(result.current.draftShape).toBeNull();
+    act(() => result.current.handlers.onPointerUp({ x: 300, y: 300 }));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("discards a drag in progress when the window loses focus", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 50, y: 60 }));
+    act(() => result.current.handlers.onPointerMove({ x: 70, y: 80 }));
+    expect(result.current.draftStroke).not.toBeNull();
+    act(() => void window.dispatchEvent(new Event("blur")));
+    expect(result.current.draftStroke).toBeNull();
+    act(() => result.current.handlers.onPointerUp({ x: 90, y: 90 }));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("draws nothing with the select tool", () => {
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => result.current.handlers.onPointerMove({ x: 100, y: 100 }));
+    act(() => result.current.handlers.onPointerUp({ x: 100, y: 100 }));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("drops a drag in progress when the tool changes", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("rect"));
+    act(() => result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => result.current.setTool("pen"));
+    expect(result.current.draftShape).toBeNull();
+    act(() => result.current.handlers.onPointerUp({ x: 100, y: 100 }));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("shows shapes that arrive from another peer", () => {
+    const { result } = setup();
+    const other = new Y.Doc();
+    const otherBoard = createBoard(other);
+    addShape(otherBoard, { type: "rect", x: 1, y: 2, w: 3, h: 4, color: "#000000" });
+    act(() => Y.applyUpdate(board.doc, Y.encodeStateAsUpdate(other), "remote"));
+    expect(result.current.shapes).toMatchObject([{ type: "rect", x: 1, y: 2 }]);
+  });
+});
+
+describe("useBoard notes", () => {
+  it("opens a note for editing on pointer-up and binds its text to the model", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("note"));
+    act(() => result.current.handlers.onPointerDown({ x: 400, y: 300 }));
+    expect(readShapes(board)).toHaveLength(0);
+    act(() => result.current.handlers.onPointerUp({ x: 400, y: 300 }));
+    const [note] = readShapes(board);
+    expect(note).toMatchObject({ type: "note", x: 400, y: 300, text: "" });
+    expect(result.current.editingNoteId).toBe(note!.id);
+    act(() => result.current.setNoteText(note!.id, "Ship it"));
+    expect(readShapes(board)[0]!.text).toBe("Ship it");
+    expect(result.current.shapes[0]!.text).toBe("Ship it");
+    act(() => result.current.stopEditing());
+    expect(result.current.editingNoteId).toBeNull();
+  });
+
+  it("edits an existing note instead of stacking a new one on it", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("note"));
+    act(() => result.current.handlers.onPointerUp({ x: 400, y: 300 }));
+    act(() => result.current.stopEditing());
+    act(() => result.current.handlers.onPointerUp({ x: 450, y: 330 }));
+    expect(readShapes(board)).toHaveLength(1);
+    expect(result.current.editingNoteId).toBe(readShapes(board)[0]!.id);
+  });
+});
+
+describe("useBoard awareness", () => {
+  it("publishes the pointer at most 30 times per second, merging into the state without touching user", () => {
+    vi.useFakeTimers();
+    const { result } = setup();
+    const spy = vi.spyOn(awareness, "setLocalStateField");
+    for (let i = 0; i < 100; i++) {
+      act(() => result.current.handlers.onPointerMove({ x: i, y: i }));
+      act(() => void vi.advanceTimersByTime(10)); // 100 moves over one second
+    }
+    const pointerWrites = spy.mock.calls.filter(([field]) => field === "pointer").length;
+    expect(pointerWrites).toBeLessThanOrEqual(30);
+    expect(pointerWrites).toBeGreaterThan(10);
+    act(() => void vi.advanceTimersByTime(40));
+    expect(awareness.getLocalState()).toMatchObject({ user: me, pointer: { x: 99, y: 99 } });
+  });
+
+  it("publishes the last pointer position after the throttle window", () => {
+    vi.useFakeTimers();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerMove({ x: 1, y: 1 }));
+    act(() => result.current.handlers.onPointerMove({ x: 2, y: 2 }));
+    expect(awareness.getLocalState()!.pointer).toEqual({ x: 1, y: 1 });
+    act(() => void vi.advanceTimersByTime(40));
+    expect(awareness.getLocalState()!.pointer).toEqual({ x: 2, y: 2 });
+  });
+
+  it("clears the pointer when it leaves the board and publishes the tool", () => {
+    const { result } = setup();
+    expect(awareness.getLocalState()!.tool).toBe("select");
+    act(() => result.current.setTool("pen"));
+    expect(awareness.getLocalState()!.tool).toBe("pen");
+    act(() => result.current.handlers.onPointerMove({ x: 5, y: 5 }));
+    act(() => result.current.handlers.onPointerLeave());
+    expect(awareness.getLocalState()!.pointer).toBeNull();
+  });
+
+  const remote = (id: number, state: unknown) => {
+    awareness.states.set(id, state as Record<string, unknown>);
+    awareness.emit("change", [{ added: [id], updated: [], removed: [] }, "test"]);
+  };
+
+  it("lists valid remote pointers with names and ignores invalid or own states", () => {
+    const { result } = setup();
+    act(() => {
+      remote(2, { user: { name: "Grace", color: "#0044aa" }, pointer: { x: 10, y: 20 } });
+      remote(3, { user: { name: "Evil", color: "red; background:url(x)" }, pointer: { x: 1, y: 1 } });
+      remote(4, { user: { name: "Nan", color: "#000000" }, pointer: { x: "1", y: 1 } });
+      remote(5, { user: { name: "Extra", color: "#000000" }, pointer: { x: 1, y: 1 }, admin: true });
+      remote(6, { user: { name: "Idle", color: "#000000" }, pointer: null });
+    });
+    expect(result.current.pointers).toEqual([{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20 }]);
+  });
+});
+
+describe("useBoard selection and moving", () => {
+  const rect = (over: Partial<Parameters<typeof addShape>[1]> = {}) =>
+    addShape(board, { type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#112233", ...over });
+  const shapeOf = (id: string) => readShapes(board).find((s) => s.id === id)!;
+  const localState = () => awareness.getLocalState() as Record<string, unknown>;
+  const lockedByGrace = (id: string) => {
+    awareness
+      .getStates()
+      .set(9, { user: { name: "Grace", color: "#0044aa" }, dragging: { id, at: Date.now() } } as never);
+    act(() => awareness.emit("change", [{ added: [9], updated: [], removed: [] }, "test"]));
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000_000);
+  });
+
+  it("selects the topmost shape under the pointer, publishes it, and deselects on empty space", () => {
+    const low = rect();
+    const top = rect({ x: 150, y: 120 });
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 200, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 200, y: 150 }));
+    expect(result.current.selectedId).toBe(top);
+    expect(low).not.toBe(top);
+    expect(localState().selected).toBe(top);
+    act(() => result.current.handlers.onPointerDown({ x: 900, y: 900 }));
+    act(() => result.current.handlers.onPointerUp({ x: 900, y: 900 }));
+    expect(result.current.selectedId).toBeNull();
+    expect(localState().selected).toBeNull();
+  });
+
+  it("moves a shape live through the model, throttled to about 30 writes per second, and lands the last position", () => {
+    const id = rect();
+    const { result } = setup();
+    const writes: number[] = [];
+    const stop = observeShapes(board, () => writes.push(shapeOf(id).x));
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 160, y: 150 }));
+    expect(localState().dragging).toEqual({ id, at: 2_000_000 });
+    expect(shapeOf(id).x).toBe(110); // first write goes out at once
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 180, y: 160 }));
+    expect(shapeOf(id).x).toBe(110); // throttled
+    act(() => void vi.advanceTimersByTime(33));
+    expect(shapeOf(id)).toMatchObject({ x: 130, y: 110 }); // trailing write carries the latest position
+    act(() => result.current.handlers.onPointerMove({ x: 200, y: 170 }));
+    act(() => result.current.handlers.onPointerUp({ x: 200, y: 170 }));
+    expect(shapeOf(id)).toMatchObject({ x: 150, y: 120 });
+    expect(writes.length).toBeLessThanOrEqual(3);
+    expect(localState().dragging).toBeNull();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+    stop();
+  });
+
+  it("keeps the last written position and frees the lock when a move is interrupted", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    expect(shapeOf(id).x).toBe(120);
+    act(() => result.current.handlers.onPointerCancel());
+    expect(shapeOf(id).x).toBe(120);
+    expect(localState().dragging).toBeNull();
+    act(() => result.current.handlers.onPointerMove({ x: 300, y: 300 }));
+    act(() => void vi.advanceTimersByTime(100));
+    expect(shapeOf(id).x).toBe(120); // the gesture is over
+  });
+
+  it("ends a move on window blur too", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    expect(localState().dragging).toMatchObject({ id });
+    act(() => void window.dispatchEvent(new Event("blur")));
+    expect(localState().dragging).toBeNull();
+    act(() => result.current.handlers.onPointerMove({ x: 300, y: 300 }));
+    expect(shapeOf(id).x).toBe(120); // the position written before the blur stays
+  });
+
+  it("cannot start a move on a shape another user is dragging, but may still select it", () => {
+    const id = rect();
+    lockedByGrace(id);
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 300, y: 300 }));
+    act(() => result.current.handlers.onPointerUp({ x: 300, y: 300 }));
+    expect(shapeOf(id)).toMatchObject({ x: 100, y: 100 });
+    expect(result.current.selectedId).toBe(id);
+    expect(result.current.locks[id]).toEqual({ name: "Grace" });
+    expect(localState().dragging).toBeUndefined();
+  });
+
+  it("moves a pen stroke but keeps it inside the board", () => {
+    const id = addShape(board, { type: "pen", x: 10, y: 10, w: 50, h: 50, color: "#112233", points: [0, 0, 50, 50] });
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 30, y: 30 }));
+    act(() => result.current.handlers.onPointerMove({ x: -500, y: -500 }));
+    act(() => result.current.handlers.onPointerUp({ x: -500, y: -500 }));
+    expect(shapeOf(id)).toMatchObject({ x: 0, y: 0, points: [0, 0, 50, 50] });
+  });
+
+  it("resizes from a handle with the opposite corner fixed, within limits", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
+    act(() => void vi.advanceTimersByTime(40));
+    act(() => result.current.handlers.onPointerDown({ x: 100, y: 100 }, "nw"));
+    act(() => result.current.handlers.onPointerMove({ x: 60, y: 40 }));
+    expect(localState().dragging).toMatchObject({ id });
+    expect(shapeOf(id)).toMatchObject({ x: 60, y: 40, w: 240, h: 160 });
+    act(() => void vi.advanceTimersByTime(50));
+    act(() => result.current.handlers.onPointerMove({ x: 9000, y: 9000 }));
+    act(() => result.current.handlers.onPointerUp({ x: 9000, y: 9000 }));
+    expect(shapeOf(id)).toMatchObject({ x: 290, y: 190, w: 10, h: 10 }); // minimum size, far corner untouched
+    expect(localState().dragging).toBeNull();
+  });
+
+  it("gives pen strokes no resize", () => {
+    const id = addShape(board, { type: "pen", x: 10, y: 10, w: 50, h: 50, color: "#112233", points: [0, 0, 50, 50] });
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 30, y: 30 }));
+    act(() => result.current.handlers.onPointerUp({ x: 30, y: 30 }));
+    act(() => result.current.handlers.onPointerDown({ x: 10, y: 10 }, "nw"));
+    act(() => result.current.handlers.onPointerMove({ x: 0, y: 0 }));
+    expect(shapeOf(id)).toMatchObject({ x: 10, y: 10, w: 50, h: 50 });
+  });
+
+  it("recolours by writing only color, so a concurrent move survives", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.select(id));
+    const keys: string[][] = [];
+    (board.shapes.get(id) as Y.Map<unknown>).observe((e) => keys.push([...e.keysChanged]));
+    act(() => result.current.actions.setColor("#00aa55"));
+    expect(keys).toEqual([["color"]]);
+    expect(shapeOf(id)).toMatchObject({ color: "#00aa55", x: 100, y: 100 });
+  });
+
+  it("deletes the selected shape and brings it to the front", () => {
+    const a = rect();
+    const b = rect({ x: 500 });
+    const { result } = setup();
+    act(() => result.current.select(a));
+    act(() => result.current.actions.bringToFront());
+    expect(readShapes(board).map((s) => s.id)).toEqual([b, a]);
+    act(() => result.current.actions.deleteSelected());
+    expect(readShapes(board).map((s) => s.id)).toEqual([b]);
+    expect(result.current.selectedId).toBeNull();
+  });
+
+  it("handles Delete, Backspace, Escape and arrow nudges from the keyboard", () => {
+    const id = rect();
+    const { result } = setup();
+    expect(result.current.handlers.onKey("Delete", false)).toBe(false); // nothing selected
+    act(() => result.current.select(id));
+    act(() => void result.current.handlers.onKey("ArrowRight", false));
+    act(() => void result.current.handlers.onKey("ArrowDown", true));
+    expect(shapeOf(id)).toMatchObject({ x: 101, y: 110 });
+    act(() => void result.current.handlers.onKey("ArrowLeft", true));
+    act(() => void result.current.handlers.onKey("ArrowUp", false));
+    expect(shapeOf(id)).toMatchObject({ x: 91, y: 109 });
+    act(() => void result.current.handlers.onKey("Escape", false));
+    expect(result.current.selectedId).toBeNull();
+    act(() => result.current.select(id));
+    act(() => void result.current.handlers.onKey("Backspace", false));
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("does not nudge a shape past the board edge or while someone else drags it", () => {
+    const id = rect({ x: 0, y: 0 });
+    const { result } = setup();
+    act(() => result.current.select(id));
+    act(() => void result.current.handlers.onKey("ArrowLeft", true));
+    expect(shapeOf(id).x).toBe(0);
+    lockedByGrace(id);
+    act(() => void result.current.handlers.onKey("ArrowRight", false));
+    expect(shapeOf(id).x).toBe(0);
+  });
+
+  it("makes one drag one undo step, apart from edits just before and after it", () => {
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing(); // the shape's creation is its own step
+    updateShape(board, id, { color: "#445566" }); // moments before the drag
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 160, y: 150 }));
+    act(() => void vi.advanceTimersByTime(40));
+    act(() => result.current.handlers.onPointerMove({ x: 190, y: 190 }));
+    act(() => result.current.handlers.onPointerUp({ x: 190, y: 190 }));
+    updateShape(board, id, { color: "#778899" }); // moments after the drag
+    expect(shapeOf(id)).toMatchObject({ x: 140, y: 140, color: "#778899" });
+    board.undo.undo();
+    expect(shapeOf(id)).toMatchObject({ x: 140, y: 140, color: "#445566" });
+    board.undo.undo();
+    expect(shapeOf(id)).toMatchObject({ x: 100, y: 100, color: "#445566" });
+    board.undo.undo();
+    expect(shapeOf(id).color).toBe("#112233");
+  });
+
+  it("clears its timers and the drag lock on unmount", () => {
+    rect();
+    const { result, unmount } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 160, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    unmount();
+    expect(localState().dragging).toBeNull();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps one drag one undo step even when the pointer rests longer than the capture window", async () => {
+    // Yjs reads the real clock (it keeps its own reference to Date.now), so this test really waits.
+    vi.useRealTimers();
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    await new Promise((r) => setTimeout(r, 560));
+    act(() => result.current.handlers.onPointerMove({ x: 220, y: 190 }));
+    await new Promise((r) => setTimeout(r, 60));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    expect(shapeOf(id)).toMatchObject({ x: 200, y: 150 });
+    board.undo.undo();
+    expect(shapeOf(id)).toMatchObject({ x: 100, y: 100 });
+  });
+
+  it.each([
+    ["pointer-up", (r: ReturnType<typeof setup>) => r.result.current.handlers.onPointerUp({ x: 200, y: 200 })],
+    ["cancel", (r: ReturnType<typeof setup>) => r.result.current.handlers.onPointerCancel()],
+    ["window blur", () => void window.dispatchEvent(new Event("blur"))],
+    ["tool switch", (r: ReturnType<typeof setup>) => r.result.current.setTool("pen")],
+    ["unmount", (r: ReturnType<typeof setup>) => r.unmount()],
+  ])("restores the undo capture timeout when a gesture ends by %s", (_name, end) => {
+    rect();
+    const r = setup();
+    const before = board.undo.captureTimeout;
+    act(() => r.result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => r.result.current.handlers.onPointerMove({ x: 200, y: 200 }));
+    expect(board.undo.captureTimeout).toBe(Infinity);
+    act(() => void end(r));
+    expect(board.undo.captureTimeout).toBe(before);
+  });
+
+  it("treats a click as nothing: no write, no lock, and a remote change in between survives", () => {
+    const id = rect();
+    const { result } = setup();
+    const localWrites: unknown[] = [];
+    (board.shapes.get(id) as Y.Map<unknown>).observe((e) => {
+      if (e.transaction.origin === board.origin) localWrites.push([...e.keysChanged]);
+    });
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    expect(localState().dragging).toBeUndefined();
+    // a peer moves the shape between pointer-down and pointer-up
+    act(() => void board.doc.transact(() => (board.shapes.get(id) as Y.Map<unknown>).set("x", 400), "remote"));
+    act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
+    act(() => void vi.advanceTimersByTime(100));
+    expect(shapeOf(id).x).toBe(400);
+    expect(localWrites).toEqual([]);
+    expect(localState().dragging).toBeUndefined();
+    expect(result.current.selectedId).toBe(id);
+    expect(board.undo.captureTimeout).toBe(500);
+  });
+
+  it("starts the drag only after 3 board units of movement", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 152, y: 151 }));
+    expect(localState().dragging).toBeUndefined();
+    expect(shapeOf(id).x).toBe(100);
+    act(() => result.current.handlers.onPointerMove({ x: 153, y: 150 }));
+    expect(localState().dragging).toMatchObject({ id });
+    expect(shapeOf(id).x).toBe(103);
+  });
+
+  it("writes only w for an east-edge resize, and keeps a remote move made meanwhile", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
+    const keys: string[][] = [];
+    (board.shapes.get(id) as Y.Map<unknown>).observe((e) => {
+      if (e.transaction.origin === board.origin) keys.push([...e.keysChanged].sort());
+    });
+    act(() => result.current.handlers.onPointerDown({ x: 300, y: 150 }, "e"));
+    act(() => result.current.handlers.onPointerMove({ x: 340, y: 150 }));
+    act(
+      () =>
+        void board.doc.transact(() => {
+          const shape = board.shapes.get(id) as Y.Map<unknown>;
+          shape.set("x", 500);
+          shape.set("y", 600);
+        }, "remote"),
+    );
+    act(() => void vi.advanceTimersByTime(40));
+    act(() => result.current.handlers.onPointerMove({ x: 380, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 380, y: 150 }));
+    expect(keys).toEqual([["w"], ["w"]]);
+    expect(shapeOf(id)).toMatchObject({ x: 500, y: 600, w: 280, h: 100 });
+  });
+
+  it("writes only the moved axis, and still undoes it when the pointer returns to the start", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 250, y: 150 }));
+    expect(shapeOf(id)).toMatchObject({ x: 200, y: 100 });
+    act(() => void vi.advanceTimersByTime(40));
+    act(() => result.current.handlers.onPointerMove({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
+    expect(shapeOf(id)).toMatchObject({ x: 100, y: 100 });
+  });
+
+  it("does not select or move with a drawing tool", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.setTool("rect"));
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
+    expect(result.current.selectedId).toBeNull();
+    expect(shapeOf(id).x).toBe(100);
+  });
+});

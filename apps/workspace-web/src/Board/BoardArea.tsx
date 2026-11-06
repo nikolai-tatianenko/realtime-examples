@@ -1,0 +1,40 @@
+import type { DocSession } from "@realtime/collab-editor";
+import type { DocPeer } from "@realtime/protocol";
+import type { Board } from "@realtime/whiteboard";
+import { BoardView } from "./BoardView";
+import { useBoard } from "./useBoard";
+
+/** Props for {@link BoardArea}. */
+export interface BoardAreaProps {
+  board: Board;
+  session: DocSession;
+  /** The local user. */
+  me: DocPeer;
+  /** Other people in the workspace. */
+  peers: DocPeer[];
+}
+
+/** The whiteboard of a workspace: wires the board hook to the view. */
+export function BoardArea({ board, session, me }: BoardAreaProps) {
+  const b = useBoard(board, session.provider.awareness, me);
+  return (
+    <div className="board-area" data-test-id="board-area">
+      <BoardView
+        shapes={b.shapes}
+        tool={b.tool}
+        color={me.color}
+        draftStroke={b.draftStroke}
+        draftShape={b.draftShape}
+        pointers={b.pointers}
+        editingNoteId={b.editingNoteId}
+        selectedId={b.selectedId}
+        locks={b.locks}
+        actions={b.actions}
+        handlers={b.handlers}
+        onToolChange={b.setTool}
+        onNoteText={b.setNoteText}
+        onNoteBlur={b.stopEditing}
+      />
+    </div>
+  );
+}
