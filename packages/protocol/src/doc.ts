@@ -1,7 +1,6 @@
 import { z } from "zod";
-
-/** A document room. Becomes a file name on the server, so the alphabet is deliberately tiny. */
-export const roomSchema = z.string().regex(/^[a-z0-9-]{1,64}$/, "invalid room");
+import { roomSchema } from "./room";
+import { pointerSchema, toolSchema } from "./whiteboard";
 
 /**
  * Who a peer is, shown next to their cursor. Travels in Yjs awareness, so it is client-supplied and
@@ -13,11 +12,21 @@ export const docPeerSchema = z.object({
 });
 export type DocPeer = z.infer<typeof docPeerSchema>;
 
-/** The only fields a client may publish in awareness: its identity and its selection (y-prosemirror's `cursor`). */
+/**
+ * The only fields a client may publish in awareness: its identity, its text selection (y-prosemirror's `cursor`)
+ * and its whiteboard state (pointer, selected shape, shape being dragged, active tool).
+ */
 export const awarenessStateSchema = z
   .object({
     user: docPeerSchema.optional(),
     cursor: z.object({ anchor: z.unknown(), head: z.unknown() }).nullable().optional(),
+    pointer: pointerSchema.nullable().optional(),
+    selected: z.string().max(64).nullable().optional(),
+    dragging: z
+      .object({ id: z.string().max(64), at: z.number().finite() })
+      .nullable()
+      .optional(),
+    tool: toolSchema.nullable().optional(),
   })
   .strict();
 
@@ -26,3 +35,5 @@ export function roomFromPath(path: string | undefined): string | null {
   const parsed = roomSchema.safeParse(room);
   return parsed.success ? parsed.data : null;
 }
+
+export type AwarenessState = z.infer<typeof awarenessStateSchema>;

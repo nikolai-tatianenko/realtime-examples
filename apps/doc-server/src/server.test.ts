@@ -2,6 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import WebSocket from "ws";
 import { WebsocketProvider } from "y-websocket";
@@ -131,6 +132,155 @@ describe("doc server", () => {
     ws.send(Buffer.from([0, 99, 99, 99])); // sync message with an unknown sub-type
 
     expect(await new Promise<number>((resolve) => ws.once("close", resolve))).toBe(1003);
+  });
+
+  describe("document size cap", () => {
+    /** A sync "update" frame, [type=0][sub=2][len][update], carrying `text` inserted into a fresh replica. */
+    const frameOf = (update: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, 0);
+      encoding.writeVarUint(encoder, 2);
+      encoding.writeVarUint8Array(encoder, update);
+      return Buffer.from(encoding.toUint8Array(encoder));
+    };
+    const updateFrame = (text: string) => {
+      const doc = new Y.Doc();
+      doc.getText("t").insert(0, text);
+      return frameOf(Y.encodeStateAsUpdate(doc));
+    };
+    const rawSocket = async (port: number) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/lobby`, { origin: ORIGIN });
+      sockets2.push(ws);
+      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+      return ws;
+    };
+    const closeCode = (ws: WebSocket) => new Promise<number>((resolve) => ws.once("close", resolve));
+
+    it("refuses an update that would push the document past the cap and keeps it from other clients", async () => {
+      const { server } = await boot(undefined, 0, { maxDocBytes: 2000 });
+      const watcher = client(server.port);
+      await synced(watcher.provider);
+
+      const attacker = await rawSocket(server.port);
+      attacker.send(updateFrame("BIG".repeat(1000)));
+
+      expect(await closeCode(attacker)).toBe(1009);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(watcher.text.toString()).not.toContain("BIG");
+
+      const writer = client(server.port);
+      await synced(writer.provider);
+      writer.text.insert(0, "small edit");
+      await expect.poll(() => watcher.text.toString()).toBe("small edit");
+    });
+
+    it("refuses a frame whose declared update length is longer than the frame, without measuring the document", async () => {
+      const { server } = await boot(undefined, 0, { maxDocBytes: 2000 });
+      const ws = await rawSocket(server.port);
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, 0);
+      encoding.writeVarUint(encoder, 2);
+      encoding.writeVarUint(encoder, 9_000_000); // claims 9 MB, carries nothing
+      ws.send(Buffer.from(encoding.toUint8Array(encoder)));
+
+      expect(await closeCode(ws)).toBe(1003);
+    });
+
+    it("refuses updates once the room holds the maximum number of structs", async () => {
+      const { server } = await boot(undefined, 0, { maxStructsPerRoom: 3 });
+      const watcher = client(server.port);
+      await synced(watcher.provider);
+      const ws = await rawSocket(server.port);
+
+      for (const text of ["a", "b", "c"]) ws.send(updateFrame(text)); // three replicas: one struct each
+      await expect.poll(() => watcher.text.toString().length).toBe(3);
+      ws.send(updateFrame("d"));
+
+      expect(await closeCode(ws)).toBe(1009);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(watcher.text.toString()).not.toContain("d");
+    });
+
+    /** A room with `maxStructsPerRoom: 3`, filled to the cap, and a client that sees it. */
+    const roomAtStructCap = async () => {
+      const { server } = await boot(undefined, 0, { maxStructsPerRoom: 3 });
+      const watcher = client(server.port);
+      await synced(watcher.provider);
+      const writer = await rawSocket(server.port);
+      for (const text of ["a", "b", "c"]) writer.send(updateFrame(text));
+      await expect.poll(() => watcher.text.toString()).toHaveLength(3);
+      return { server, watcher };
+    };
+
+    it("refuses a delete-only update while the room is at the struct cap (the room is read-only)", async () => {
+      const { server, watcher } = await roomAtStructCap();
+      // A real delete: a replica holding the room's content removes one character. Its update lists no clients
+      // with structs, only a delete set, and deleting inside items is how deletes can split them into more structs.
+      const replica = new Y.Doc();
+      Y.applyUpdate(replica, Y.encodeStateAsUpdate(watcher.doc));
+      let deleteOnly: Uint8Array | undefined;
+      replica.on("update", (update: Uint8Array) => (deleteOnly = update));
+      replica.getText("t").delete(1, 1);
+      const decoder = decoding.createDecoder(deleteOnly!);
+      expect(decoding.readVarUint(decoder)).toBe(0); // no struct clients...
+      expect(decoding.readVarUint(decoder)).toBeGreaterThan(0); // ...but a non-empty delete set
+
+      const ws = await rawSocket(server.port);
+      ws.send(frameOf(deleteOnly!));
+
+      expect(await closeCode(ws)).toBe(1009);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(watcher.text.toString()).toHaveLength(3);
+    });
+
+    it("never refuses the empty update [0,0] at the struct cap", async () => {
+      const { server } = await roomAtStructCap();
+      const ws = await rawSocket(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+
+      ws.send(frameOf(new Uint8Array([0, 0])));
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(closed).toBe(false);
+    });
+
+    it("keeps a room at the struct cap joinable and readable, while updates that add structs are still refused", async () => {
+      const { server } = await boot(undefined, 0, { maxStructsPerRoom: 3 });
+      const writer = await rawSocket(server.port);
+      for (const text of ["a", "b", "c"]) writer.send(updateFrame(text));
+      await expect.poll(() => server.stats("lobby").connections).toBe(1);
+      await new Promise((r) => setTimeout(r, 100)); // the room is now at its cap
+
+      // A fresh client joins: its handshake ends with an empty sync step 2, which must not count as an update.
+      const joiner = client(server.port);
+      await synced(joiner.provider);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(joiner.provider.wsconnected).toBe(true);
+      expect(joiner.text.toString()).toHaveLength(3);
+
+      const other = await rawSocket(server.port);
+      other.send(updateFrame("d"));
+      expect(await closeCode(other)).toBe(1009);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(joiner.text.toString()).not.toContain("d");
+      expect(joiner.provider.wsconnected).toBe(true);
+    });
+
+    it("counts what is already in the document: updates that fit alone are refused once the total would not", async () => {
+      const { server } = await boot(undefined, 0, { maxDocBytes: 2000 });
+      const watcher = client(server.port);
+      await synced(watcher.provider);
+      const ws = await rawSocket(server.port);
+
+      ws.send(updateFrame("a".repeat(1200)));
+      await expect.poll(() => watcher.text.toString().length).toBe(1200);
+      ws.send(updateFrame("b".repeat(1200)));
+
+      expect(await closeCode(ws)).toBe(1009);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(watcher.text.toString()).not.toContain("b");
+    });
   });
 
   describe("awareness is not trusted", () => {
@@ -407,6 +557,19 @@ describe("doc server", () => {
       a1.close();
       await expect.poll(() => server.stats("one").connections).toBe(0);
       const again = open(server.port, "three");
+      await opened(again);
+      expect(again.readyState).toBe(WebSocket.OPEN);
+    });
+
+    it("limits how many rooms the process keeps open, and lets a connection join a room that is already open", async () => {
+      const { server } = await boot(undefined, 0, { maxRooms: 2 });
+      const one = open(server.port, "one");
+      const two = open(server.port, "two");
+      await Promise.all([opened(one), opened(two)]);
+
+      expect(await closeCode(open(server.port, "three"))).toBe(1013);
+      expect(server.stats("three").connections).toBe(0);
+      const again = open(server.port, "one");
       await opened(again);
       expect(again.readyState).toBe(WebSocket.OPEN);
     });

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -17,6 +17,10 @@ export function createStore(dir: string) {
     save(room: string, update: Uint8Array): void {
       writeFileSync(`${file(room)}.tmp`, update);
       renameSync(`${file(room)}.tmp`, file(room));
+    },
+    /** When the room's snapshot was last written, or null when it has none. */
+    modifiedAt(room: string): Date | null {
+      return existsSync(file(room)) ? statSync(file(room)).mtime : null;
     },
   };
 }
