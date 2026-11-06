@@ -11,15 +11,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@realtime/collab-editor": "workspace:*",
     "@realtime/protocol": "workspace:*",
-    "@tiptap/extension-collaboration": "^3.32.2",
-    "@tiptap/extension-collaboration-caret": "^3.32.2",
     "@tiptap/pm": "^3.32.2",
     "@tiptap/react": "^3.32.2",
-    "@tiptap/starter-kit": "^3.32.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "y-websocket": "^3.1.0",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

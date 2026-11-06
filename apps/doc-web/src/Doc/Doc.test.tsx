@@ -5,7 +5,10 @@ import * as Y from "yjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const hook = vi.hoisted(() => ({ value: null as unknown }));
-vi.mock("./useCollabDoc", () => ({ useCollabDoc: () => hook.value }));
+vi.mock("@realtime/collab-editor", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@realtime/collab-editor")>()),
+  useCollabDoc: () => hook.value,
+}));
 
 import Doc from "./Doc";
 

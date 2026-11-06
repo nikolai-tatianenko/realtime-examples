@@ -1,12 +1,8 @@
+import { editorExtensions, useCollabDoc, type DocSession, type DocStatus } from "@realtime/collab-editor";
 import type { DocPeer } from "@realtime/protocol";
-import Collaboration from "@tiptap/extension-collaboration";
-import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useState } from "react";
-import { renderCaret } from "./caret";
 import { DocView } from "./DocView";
-import { useCollabDoc, type DocSession, type DocStatus } from "./useCollabDoc";
 
 const COLORS = ["#d97706", "#2563eb", "#059669", "#db2777", "#7c3aed", "#dc2626"];
 
@@ -42,12 +38,7 @@ function DocSessionView({ session, status, peers, room }: DocSessionViewProps) {
 
   const editor = useEditor(
     {
-      extensions: [
-        // Yjs owns undo/redo (per-user), so the editor's own history must be off.
-        StarterKit.configure({ undoRedo: false }),
-        Collaboration.configure({ document: session.doc }),
-        CollaborationCaret.configure({ provider: session.provider, user: me, render: renderCaret }),
-      ],
+      extensions: editorExtensions(session, me),
       editorProps: { attributes: { "aria-label": "Document", "data-test-id": "doc-editor" } },
     },
     [session],

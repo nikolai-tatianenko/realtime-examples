@@ -1,12 +1,14 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { isIP } from "node:net";
-import { awarenessStateSchema, roomFromPath } from "@realtime/protocol";
+import { awarenessStateSchema, BOARD_LIMITS, roomFromPath } from "@realtime/protocol";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { WebSocket, WebSocketServer } from "ws";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { createCreationLimiter, handleHttp } from "./http";
+import { createRegistry, DEFAULT_MAX_WORKSPACES } from "./registry";
 import { createStore } from "./store";
 
 const MESSAGE_SYNC = 0;
@@ -48,6 +50,21 @@ export interface DocServerLimits {
    * exactly one proxy you control that appends to the header; otherwise clients can choose their own address.
    */
   trustProxy: boolean;
+  /**
+   * Encoded size a room's document may reach. A sync update that could push it past this is not applied and
+   * its connection is closed with 1009, so one client cannot grow a shared document (and server memory) forever.
+   */
+  maxDocBytes: number;
+  /**
+   * Yjs structs a room's document may hold. Encoded bytes understate memory for many tiny items, so this bounds
+   * them too: once a room is at or above it, every update except the empty one is refused (1009), deletes
+   * included. The empty update (a joining client's sync step 2) still passes, so a full room stays readable.
+   */
+  maxStructsPerRoom: number;
+  /** Rooms open at once in this process; a connection that would open another is closed with 1013. */
+  maxRooms: number;
+  /** Workspaces the registry holds; `POST /rooms` answers 507 beyond it. */
+  maxWorkspaces: number;
 }
 const DEFAULT_LIMITS: DocServerLimits = {
   maxConnectionsPerRoom: 100,
@@ -59,6 +76,10 @@ const DEFAULT_LIMITS: DocServerLimits = {
   metaTtlMs: 60_000,
   metaSweepMs: 15_000,
   trustProxy: false,
+  maxDocBytes: BOARD_LIMITS.maxDocBytes,
+  maxStructsPerRoom: 500_000,
+  maxRooms: 200,
+  maxWorkspaces: DEFAULT_MAX_WORKSPACES,
 };
 const MAX_AWARENESS_STATE_CHARS = 1024;
 /** Echoes carry every peer in the room, so this bounds room size for honest clients and work per frame for others. */
@@ -79,6 +100,15 @@ interface Room {
   /** Awareness client ids each connection introduced, so they can be removed when it leaves. */
   conns: Map<WebSocket, Set<number>>;
   saveTimer?: ReturnType<typeof setTimeout>;
+  /** The document changed since it was last written; presence alone never sets this, so it never touches the file. */
+  dirty: boolean;
+  /**
+   * An upper bound on the encoded document size: the snapshot it was loaded from plus every update applied
+   * since. Cheap to keep; re-measured exactly only when an update would cross the cap.
+   */
+  sizeBound: number;
+  /** `sizeBound` is a fresh measurement and nothing has been applied since, so measuring again would change nothing. */
+  sizeExact: boolean;
   /** Drops the clocks of long-removed ids so `awareness.meta` tracks the room, not its history. */
   sweeper?: ReturnType<typeof setInterval>;
 }
@@ -134,10 +164,19 @@ export async function startDocServer({
 }: DocServerOptions) {
   const limits = { ...DEFAULT_LIMITS, ...limitOverrides };
   const store = createStore(dataDir);
+  const registry = createRegistry(dataDir, { maxWorkspaces: limits.maxWorkspaces });
   const rooms = new Map<string, Room>();
+  const allowCreate = createCreationLimiter();
 
   const httpServer = createServer((req, res) => {
-    res.writeHead(req.url === "/health" ? 200 : 404).end();
+    void handleHttp(req, res, {
+      allowedOrigins,
+      registry,
+      online: (id) => rooms.get(id)?.conns.size ?? 0,
+      modifiedAt: (id) => store.modifiedAt(id),
+      clientAddress: clientIp,
+      allowCreate,
+    });
   });
   const wss = new WebSocketServer({
     server: httpServer,
@@ -148,6 +187,8 @@ export async function startDocServer({
   function flush(name: string, room: Room) {
     clearTimeout(room.saveTimer);
     room.saveTimer = undefined;
+    if (!room.dirty) return;
+    room.dirty = false;
     store.save(name, Y.encodeStateAsUpdate(room.doc));
   }
 
@@ -161,9 +202,17 @@ export async function startDocServer({
     const awareness = new awarenessProtocol.Awareness(doc);
     awareness.setLocalState(null); // the server is not a participant
     awareness.meta.delete(doc.clientID); // ...so it must not occupy a slot in the room's id budget
-    const room: Room = { doc, awareness, conns: new Map() };
+    const room: Room = {
+      doc,
+      awareness,
+      conns: new Map(),
+      dirty: false,
+      sizeBound: persisted?.length ?? 0,
+      sizeExact: false,
+    };
 
     doc.on("update", (update: Uint8Array) => {
+      room.dirty = true;
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
@@ -280,6 +329,56 @@ export async function startDocServer({
     removed.slice(0, removed.length - limits.maxRemovedClocksPerRoom).forEach(([id]) => meta.delete(id));
   }
 
+  /**
+   * The Yjs update a sync message carries (step 2 or update): its byte length and whether it is the empty update.
+   * Null for step 1, which changes nothing. Read from a copy of the decoder, so the message itself is handled
+   * unchanged afterwards. Throws (the caller closes with 1003) when the declared length is longer than the bytes
+   * the frame holds: otherwise a 6-byte frame claiming megabytes would make the cap check measure the document.
+   *
+   * A v1 update is [clients with structs][structs...][clients in the delete set][ranges...]. It is empty, and so
+   * cannot change the store, only when both counts are 0: exactly what a joining client sends as its step 2. Only
+   * the two counts are read; the delete set's ranges are never walked. Anything else counts as able to change the
+   * store, including delete-only updates (a delete inside an item splits it into more structs).
+   */
+  function incomingUpdate(decoder: decoding.Decoder): { length: number; empty: boolean } | null {
+    const peek = decoding.clone(decoder);
+    const kind = decoding.readVarUint(peek);
+    if (kind !== syncProtocol.messageYjsSyncStep2 && kind !== syncProtocol.messageYjsUpdate) return null;
+    const length = decoding.readVarUint(peek);
+    if (length > peek.arr.length - peek.pos) throw new Error("update length exceeds frame");
+    const empty = length === 2 && decoding.readVarUint(peek) === 0 && decoding.readVarUint(peek) === 0;
+    return { length, empty };
+  }
+
+  /**
+   * Structs across every client in the document's store: what memory grows with, beyond encoded bytes.
+   * `doc.store.pendingStructs` and `pendingDs` (waiting for missing dependencies) are not counted: they are held
+   * as encoded updates, so their memory is already bounded by the byte cap through `sizeBound`.
+   */
+  function structCount(doc: Y.Doc): number {
+    let count = 0;
+    for (const structs of doc.store.clients.values()) count += structs.length;
+    return count;
+  }
+
+  /**
+   * Whether `incoming` more bytes still fit under the cap. An applied update can grow the encoded state by at
+   * most about its own length, so `sizeBound + incoming` is a safe over-estimate; only when that crosses the cap
+   * is the real size measured (deletes and merges make it smaller), and the update is refused if it still does.
+   * The bound counts every applied update, including ones Yjs only holds as pending, so pending structs cannot
+   * be used to grow memory past the cap either.
+   */
+  function fitsCap(room: Room, incoming: number): boolean {
+    if (incoming > limits.maxDocBytes) return false; // cannot fit whatever the document holds: no need to measure
+    if (room.sizeBound + incoming <= limits.maxDocBytes) return true;
+    if (!room.sizeExact) {
+      // Measured at most once per applied update, so repeated refusals cannot make the server encode again and again.
+      room.sizeBound = Y.encodeStateAsUpdate(room.doc).length;
+      room.sizeExact = true;
+    }
+    return room.sizeBound + incoming <= limits.maxDocBytes;
+  }
+
   const ipTotals = new Map<string, number>();
   const ips = new WeakMap<WebSocket, string>();
   const clientIp = (req: IncomingMessage): string => {
@@ -304,6 +403,7 @@ export async function startDocServer({
     const sameIpInRoom = existing ? [...existing.conns.keys()].filter((c) => ips.get(c) === ip).length : 0;
     if (
       (existing && existing.conns.size >= limits.maxConnectionsPerRoom) ||
+      (!existing && rooms.size >= limits.maxRooms) ||
       sameIpInRoom >= limits.maxConnectionsPerIpPerRoom ||
       (ipTotals.get(ip) ?? 0) >= limits.maxConnectionsPerIp
     ) {
@@ -326,7 +426,22 @@ export async function startDocServer({
           const encoder = encoding.createEncoder();
           encoding.writeVarUint(encoder, MESSAGE_SYNC);
           clearTimeout(handshake);
+          const incoming = incomingUpdate(decoder);
+          // The struct cap exempts only the empty update, so a room at the cap stays joinable and readable (a joining
+          // client's step 2 is empty) but is read-only: inserts and deletes alike are refused, as at the byte cap.
+          // It is checked before applying, so one frame can overshoot it by that frame's structs; the byte cap and
+          // the 1 MiB frame limit bound that overshoot, and every later non-empty update is refused.
+          if (
+            incoming !== null &&
+            (!fitsCap(room, incoming.length) || (!incoming.empty && structCount(room.doc) >= limits.maxStructsPerRoom))
+          ) {
+            return ws.close(1009, "document too large");
+          }
           syncProtocol.readSyncMessage(decoder, encoder, room.doc, ws);
+          if (incoming !== null) {
+            room.sizeBound += incoming.length;
+            room.sizeExact = false;
+          }
           if (encoding.length(encoder) > 1) ws.send(encoding.toUint8Array(encoder));
         } else if (type === MESSAGE_AWARENESS) {
           const update = decoding.readVarUint8Array(decoder);

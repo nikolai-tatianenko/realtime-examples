@@ -1,6 +1,6 @@
+import type { DocStatus } from "@realtime/collab-editor";
 import type { DocPeer } from "@realtime/protocol";
 import { EditorContent, type Editor } from "@tiptap/react";
-import type { DocStatus } from "./useCollabDoc";
 
 /** Props for {@link DocView}. */
 export interface DocViewProps {
