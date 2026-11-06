@@ -9,3 +9,4 @@ reports
 *.tsbuildinfo
 apps/chat-server/data
 apps/doc-server/data
+next-env.d.ts
