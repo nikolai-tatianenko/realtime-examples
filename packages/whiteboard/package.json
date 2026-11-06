@@ -1,0 +1,21 @@
+{
+  "name": "@realtime/whiteboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Whiteboard model over a Y.Doc: shapes, conflict rules, per-user undo and soft drag locks.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@realtime/protocol": "workspace:*",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.5"
+  }
+}

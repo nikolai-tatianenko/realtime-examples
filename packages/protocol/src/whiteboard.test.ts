@@ -39,6 +39,24 @@ describe("parseShape", () => {
     expect(parseShape("p1", { ...rect, type: "pen", points: [1, Number.NaN] })).toBeNull();
   });
 
+  it("truncates pen points before validating them, so values past the cap are never read", () => {
+    const points = Array.from({ length: 1_000_000 }, (_, i) => i % 500);
+    points[900_000] = Number.NaN;
+    const shape = parseShape("p1", { ...rect, type: "pen", points });
+    expect(shape?.points).toHaveLength(BOARD_LIMITS.maxPoints * 2);
+  });
+
+  it("drops an unpaired trailing coordinate from pen points", () => {
+    expect(parseShape("p1", { ...rect, type: "pen", points: [1, 2, 3] })?.points).toEqual([1, 2]);
+  });
+
+  it("drops points from non-pen shapes and text from non-note shapes", () => {
+    const shape = parseShape("s1", { ...rect, points: [1, 2], text: "hi" });
+    expect(shape).toEqual({ id: "s1", ...rect });
+    expect(parseShape("n1", { ...rect, type: "note", points: [1, 2], text: "hi" })).not.toHaveProperty("points");
+    expect(parseShape("p1", { ...rect, type: "pen", points: [1, 2], text: "hi" })).not.toHaveProperty("text");
+  });
+
   it("truncates a 10000-char note to 2000", () => {
     const shape = parseShape("n1", { ...rect, type: "note", text: "x".repeat(10_000) });
     expect(shape?.text).toHaveLength(BOARD_LIMITS.maxNoteChars);
