@@ -12,3 +12,4 @@ apps/chat-server/data
 .playwright-mcp
 .jellybot
 apps/doc-server/data
+next-env.d.ts

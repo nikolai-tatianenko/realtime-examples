@@ -6,6 +6,39 @@ The goal is not another chat demo. It is to show the decisions that matter once 
 
 > Sibling repo with the same conventions and a much heavier CI/test setup: [`microfrontends-examples`](../microfrontends-examples). Gaps against it are tracked below.
 
+## See every demo on one page
+
+```bash
+pnpm install
+pnpm dev        # starts every server and client, including the gallery
+```
+
+Open **<http://localhost:3200>**. The gallery lists every example with a screenshot, what it proves and its stack, and shows live whether each demo is running (it re-checks every few seconds, so starting or stopping one updates the page without a reload). Open any demo in two windows to watch it sync, or use the [test lab](#by-hand-the-test-lab) to see them all side by side.
+
+## How to test
+
+### By hand: the test lab
+
+Open **<http://localhost:3200/lab>** (the gallery links to it). It shows one demo at a time in two windows side by side, so you can watch people collide without juggling browser tabs. Add a third or fourth window, start a fresh room for the document, or reload everything. Under the windows is a short list of scenarios for that demo: what to do and what you should see (two people typing at once, the same table cell edited twice, markup in chat, a late joiner).
+
+### Automatically
+
+| Command                                                             | What it runs                                       |
+| ------------------------------------------------------------------- | -------------------------------------------------- |
+| `pnpm test`                                                         | every suite in every package                       |
+| `pnpm --filter @realtime/doc-server test`                           | one package (any name from `apps/` or `packages/`) |
+| `cd apps/doc-server && npx vitest run --coverage`                   | one package with a coverage report                 |
+| `pnpm typecheck` · `pnpm lint` · `pnpm format:check` · `pnpm build` | the static gates                                   |
+
+| Package                                     | What its tests prove                                                                                                  |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `protocol`                                  | the shared message rules: sizes, ids, room names, who a peer may claim to be                                          |
+| `chat-server`, `table-server`, `doc-server` | real sockets against a real server: relay, history, persistence, rejection of bad origins and malformed input, limits |
+| `doc-server` (conflicts)                    | the same concurrent edit merged two ways: last-write-wins loses a change, the CRDT keeps both                         |
+| `chat-web`, `table-web`, `doc-web`, `hub`   | the screens (render, interaction, reconnect) and the code that talks to the servers                                   |
+
+There are no end-to-end browser tests or visual baselines yet; the lab is the manual stand-in until they exist (see [What is left](#what-is-left)).
+
 ## The systems
 
 | Example                    | Transport                | Server (`apps/`)                               | Client (`apps/`)                        | State owner                                          |
@@ -58,14 +91,14 @@ Node 22, pnpm 10 (`corepack enable`).
 
 ```bash
 pnpm install
-pnpm dev        # chat :8080/:5173 · table :8000/:3000 · document :8090/:5174
+pnpm dev        # chat :8080/:5173 · table :8000/:3000 · document :8090/:5174 · gallery :3200
 ```
 
 Open two browser windows on <http://localhost:5173> (chat), <http://localhost:3000> (table) or <http://localhost:5174/?room=demo> (document; any `?room=` name is its own document).
 
 | Command                             | What it does                               |
 | ----------------------------------- | ------------------------------------------ |
-| `pnpm test`                         | 132 unit + integration tests, all packages |
+| `pnpm test`                         | 169 unit + integration tests, all packages |
 | `pnpm typecheck` · `pnpm lint`      | static gates                               |
 | `pnpm build`                        | Vite build + `next build`                  |
 | `pnpm format` · `pnpm format:check` | Prettier                                   |
@@ -82,6 +115,7 @@ apps/table-server/   ws 8 server: authoritative grid, presence, validation
 apps/table-web/      Next.js App Router: Table / TableView / useTable / tableState
 apps/doc-server/     Yjs sync server: rooms, awareness, disk snapshots, origin allow-list
 apps/doc-web/        Vite + Tiptap: Doc (logic) / DocView (UI) / useCollabDoc (provider)
+apps/hub/            Next.js gallery of every demo with live running status and screenshots
 docs/adr/            architecture decision records
 docs/img/            screenshots
 ```
@@ -99,7 +133,7 @@ The first version was two vanilla-JS demos with no tooling. Review findings that
 | Chat history written with unsynchronised `fs.writeFile` (interleaving/corruption on crash)         | Serialised, atomic write (temp file + rename); capped at 500 messages                                   |
 | Socket.IO 3.0.5 from a CDN, `ws` 7, `nodemon`+`ts-node`, `npm`, no workspace                       | Socket.IO 4.8, ws 8, tsx, pnpm + Turborepo, pinned toolchain                                            |
 | `cors: '*'`, hard-coded `127.0.0.1:8000` / `localhost:8080`, deprecated `keyCode`                  | Env-driven CORS and URLs, `<form>` submit                                                               |
-| No tests                                                                                           | 132 tests (protocol, three servers over real sockets, CRDT convergence, archive, reducer, hooks, views) |
+| No tests                                                                                           | 169 tests (protocol, three servers over real sockets, CRDT convergence, archive, reducer, hooks, views) |
 
 Verified locally on the final tree: typecheck, lint, format, build and tests green; with all processes running, every client returned 200, two browser tabs saw each other's table edits and document edits (text and remote cursor label), and a `<b>` chat message rendered as text.
 
@@ -107,6 +141,17 @@ Verified locally on the final tree: typecheck, lint, format, build and tests gre
 
 A running log of what went wrong, how it was found, how it was fixed, and what now stops it coming back. Newest first.
 Rule for this repo: every problem or trade-off resolved is explained here, and real decisions also get an [ADR](docs/adr).
+
+### Demo gallery
+
+| Problem                                                                                                              | How it was found                                                                                 | Resolution                                                                                                                                                                                                                                                                                                              | What proves it                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`next-env.d.ts` rewrote itself every time I switched between `next dev` and `next build`, leaving the tree dirty** | `git status` showed both Next apps modified after nothing but starting the servers               | Next flips the file's import path between its development and build output folders, so it is generated, not source. It is now gitignored and untracked, as `create-next-app` does; typecheck passes without it                                                                                                          | `tsc` in both Next apps with the file deleted, no errors; `git status` clean while the dev servers run                                                                                                |
+| **The test lab invented its room name during render, so the server HTML and the client HTML disagreed**              | A hydration error in the browser console on the first real run; the unit tests were green        | The room name is now created after the page mounts, and until then a demo that has rooms shows a blank window instead of a guess. This is the third time the same mistake appeared (table nickname, document guest name, lab room), so the page's test now hydrates real server-rendered HTML and fails on any mismatch | "hydrates the server-rendered page without a mismatch", shown to fail before the fix; a live run in a real browser with two windows editing one document, both ending on the same text, console clean |
+| **Examples were only reachable by remembering four ports**                                                           | Asked for "a page listing all the demos"                                                         | `apps/hub` (Next.js, port 3200): one row per example with a screenshot, what it proves, its stack and a link. The one memorable element is the screenshot drawn as two offset windows, which is the collaboration idea in one image. A planned example is shown dashed, without a link, and says it is not built        | Screenshot-driven check in a real browser at desktop and phone width (no horizontal overflow); `projects.test.ts` fails if a demo has no screenshot, a bad URL or a duplicate port                    |
+| **A static list would go stale: it cannot tell a running demo from a stopped one**                                   | Design review of the page                                                                        | The page probes each demo from the browser with a `no-cors` request (a server that answers resolves it, a stopped one rejects it) and repeats every 5 s. A stopped demo is not linked and says how to start everything (`pnpm dev`). The summary line counts only demos that exist, never planned ones                  | `useServiceStatus` tests: running vs stopped, no probe without a URL, notices a start without a reload, stops polling on unmount                                                                      |
+| **A test hung forever, and it was not a timer problem**                                                              | Two hook tests timed out after I had already blamed fake timers                                  | The tests passed a fresh array on every render, and the hook restarts polling whenever its input changes, so it re-ran in a loop. The real page passes a module constant. Tests now use stable references and the hook documents the requirement                                                                        | The same tests, passing; the requirement is written on the hook                                                                                                                                       |
+| **Demo screenshots contained non-English sample text, and a Next.js development badge**                              | Reviewing the screenshots myself, then the owner's rule that tests and examples are English only | Cleared the data the servers had saved (chat archive, document snapshots) and retook every screenshot from clean English data; removed the development badge from the page before capturing. Repository scan for non-Latin text is empty                                                                                | `projects.test.ts` asserts the gallery copy is plain English; the scan was run before committing                                                                                                      |
 
 ### Document editor (Yjs)
 
