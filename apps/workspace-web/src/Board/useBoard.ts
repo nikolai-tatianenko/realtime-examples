@@ -12,7 +12,7 @@ import {
   type Board,
   type ShapePatch,
 } from "@realtime/whiteboard";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
@@ -26,6 +26,7 @@ import {
   type HandleId,
   type Point,
 } from "./geometry";
+import { useNotices, type LocalActivity, type WrittenPosition } from "./useNotices";
 import { useSelection } from "./useSelection";
 
 type Awareness = DocSession["provider"]["awareness"];
@@ -65,7 +66,7 @@ const WRITE_INTERVAL_MS = 33;
 const NOTE_SIZE = { w: 240, h: 140 };
 
 /** A move or resize of an existing shape, with the shape as it was when the gesture began. */
-type Gesture = { id: string; start: Point; orig: Shape; written: Set<string> } & (
+type Gesture = { id: string; start: Point; orig: Shape; written: Set<string>; lastWritten: WrittenPosition } & (
   | { kind: "move" }
   | { kind: "resize"; handle: HandleId }
 );
@@ -99,8 +100,27 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   const savedCaptureTimeout = useRef(0);
   const shapesRef = useRef(shapes);
   shapesRef.current = shapes;
+  const [history, setHistory] = useState({ canUndo: false, canRedo: false });
+  // What the user is doing, read lazily by the notices. `useNotices` is called before `useSelection` and before the
+  // gesture observer below, so its remote-delete check runs first, while the deleted shape is still selected/dragged.
+  const latest = useRef<{ selectedId: string | null; editingId: string | null; select(id: string | null): void }>({
+    selectedId: null,
+    editingId: null,
+    select: () => {},
+  });
+  const activity = useMemo<LocalActivity>(
+    () => ({
+      awareness,
+      current: () => [latest.current.selectedId, latest.current.editingId, gesture.current?.id ?? null],
+      select: (id) => latest.current.select(id),
+    }),
+    [awareness],
+  );
+  const notices = useNotices(board, activity);
+  const { touch, moveStarted, moveEnded } = notices;
   const selection = useSelection(board, awareness);
   const { selectedId, select, beginDrag, endDrag, lockedByOther } = selection;
+  latest.current = { selectedId, editingId: editingNoteId, select };
 
   useEffect(() => {
     // Unchanged shapes keep their object, so a move of one shape re-renders only that shape.
@@ -192,18 +212,51 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   /** Ends a move or resize and frees the lock. `commit` also writes the position still waiting in the throttle. */
   const endGesture = useCallback(
     (commit: boolean) => {
-      if (!gesture.current) return;
+      const g = gesture.current;
+      if (!g) return;
       if (commit) flushWrite();
       else cancelWrite();
       gesture.current = null;
+      if (commit) touch(g.id); // a gesture ended by a delete must not mark the dead id as touched
+      if (g.kind === "move") moveEnded(g.id, commit ? g.lastWritten : {});
       board.undo.captureTimeout = savedCaptureTimeout.current;
       board.undo.stopCapturing();
       endDrag();
     },
-    [board, cancelWrite, endDrag, flushWrite],
+    [board, cancelWrite, endDrag, flushWrite, touch, moveEnded],
   );
 
   useEffect(() => () => endGesture(false), [endGesture]);
+
+  // Delete wins: when someone else deletes the shape being moved or resized, the gesture ends (the notice is made by
+  // `useNotices`, which saw the delete first), so nothing keeps publishing a drag on a dead id.
+  useEffect(
+    () =>
+      observeShapes(board, ({ deleted, local }) => {
+        if (local) return;
+        if (candidate.current && deleted.includes(candidate.current.id)) candidate.current = null;
+        if (gesture.current && deleted.includes(gesture.current.id)) endGesture(false);
+      }),
+    [board, endGesture],
+  );
+
+  // Undo and redo availability comes from the undo manager's events, not from polling.
+  useEffect(() => {
+    const update = () => {
+      const next = { canUndo: board.undo.undoStack.length > 0, canRedo: board.undo.redoStack.length > 0 };
+      setHistory((prev) => (prev.canUndo === next.canUndo && prev.canRedo === next.canRedo ? prev : next));
+    };
+    update();
+    const { undo } = board;
+    undo.on("stack-item-added", update);
+    undo.on("stack-item-popped", update);
+    undo.on("stack-cleared", update);
+    return () => {
+      undo.off("stack-item-added", update);
+      undo.off("stack-item-popped", update);
+      undo.off("stack-cleared", update);
+    };
+  }, [board]);
 
   const setTool = useCallback(
     (next: Tool) => {
@@ -225,6 +278,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     savedCaptureTimeout.current = board.undo.captureTimeout;
     board.undo.captureTimeout = Infinity; // ...even when the pointer rests for more than the capture window
     gesture.current = next;
+    touch(next.id);
+    if (next.kind === "move") moveStarted(next.id);
   };
 
   const onPointerDown = (p: Point, handle?: HandleId) => {
@@ -235,14 +290,23 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
       if (handle) {
         // A handle press never selects or moves; pen strokes have no resize.
         if (selected && selected.type !== "pen") {
-          candidate.current = { kind: "resize", id: selected.id, handle, start: p, orig: selected, written: new Set() };
+          candidate.current = {
+            kind: "resize",
+            id: selected.id,
+            handle,
+            start: p,
+            orig: selected,
+            written: new Set(),
+            lastWritten: {},
+          };
         }
         return;
       }
       const hit = hitTest(current, p.x, p.y);
       select(hit);
       const shape = current.find((s) => s.id === hit);
-      if (shape) candidate.current = { kind: "move", id: shape.id, start: p, orig: shape, written: new Set() };
+      if (shape)
+        candidate.current = { kind: "move", id: shape.id, start: p, orig: shape, written: new Set(), lastWritten: {} };
     } else if (tool === "pen") {
       drag.current = { kind: "pen", points: [p.x, p.y] };
       setDraftStroke([p.x, p.y]);
@@ -267,6 +331,10 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
       // Only the properties this gesture changes: the rest stay whatever other people set meanwhile.
       const patch = changedKeys(g.orig, full, g.written);
       for (const key of Object.keys(patch)) g.written.add(key);
+      if (g.kind === "move") {
+        if (patch.x !== undefined) g.lastWritten.x = patch.x;
+        if (patch.y !== undefined) g.lastWritten.y = patch.y;
+      }
       writeLive(g.id, patch);
       return;
     }
@@ -388,9 +456,29 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     draftShape,
     pointers,
     editingNoteId,
-    /** Writes the text of a note through the model (a minimal edit, so concurrent typing merges). */
-    setNoteText: (id: string, text: string) => void setNoteText(board, id, text),
-    stopEditing: () => setEditingNoteId(null),
+    /**
+     * Writes the text of a note through the model (a minimal edit, so concurrent typing merges). `base` is the text
+     * the field showed; without it a remote edit that arrived after that would be read as deleted by this user.
+     */
+    setNoteText: (id: string, text: string, base?: string) => {
+      touch(id);
+      setNoteText(board, id, text, base);
+    },
+    stopEditing: () => {
+      if (editingNoteId) touch(editingNoteId);
+      setEditingNoteId(null);
+    },
+    /** Conflict notices (`notices`), and `dismiss` / `restore` for them. */
+    notices: notices.notices,
+    dismissNotice: notices.dismiss,
+    restoreNotice: notices.restore,
+    /** Undo and redo of this user's own changes only; `canUndo` / `canRedo` follow the undo manager. */
+    history: {
+      ...history,
+      // Not while a drag is running: the gesture owns the shape until the pointer is released.
+      undo: () => void (!gesture.current && board.undo.undo()),
+      redo: () => void (!gesture.current && board.undo.redo()),
+    },
     handlers: {
       onPointerDown,
       onPointerMove,

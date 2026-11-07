@@ -96,28 +96,57 @@ export function updateShape(board: Board, id: string, patch: ShapePatch): boolea
   return true;
 }
 
-/**
- * Sets a note's text by editing only the part that changed (common prefix and suffix are kept), so a concurrent edit
- * by someone else elsewhere in the note merges instead of being overwritten. Returns false when the note is gone.
- */
-export function setNoteText(board: Board, id: string, text: string): boolean {
-  const ytext = liveShape(board, id)?.get("text");
-  if (!(ytext instanceof Y.Text)) return false;
-  const next = text.slice(0, BOARD_LIMITS.maxNoteChars);
-  const current = ytext.toString();
+/** The single change from `from` to `to`: common prefix and suffix kept, `removed` characters at `start` replaced. */
+function textChange(from: string, to: string) {
   let start = 0;
-  while (start < current.length && start < next.length && current[start] === next[start]) start++;
+  while (start < from.length && start < to.length && from[start] === to[start]) start++;
   let end = 0;
   while (
-    end < current.length - start &&
-    end < next.length - start &&
-    current[current.length - 1 - end] === next[next.length - 1 - end]
+    end < from.length - start &&
+    end < to.length - start &&
+    from[from.length - 1 - end] === to[to.length - 1 - end]
   ) {
     end++;
   }
+  return { start, removed: from.length - start - end, inserted: to.slice(start, to.length - end) };
+}
+
+/**
+ * Sets a note's text by editing only the part that changed (common prefix and suffix are kept), so a concurrent edit
+ * by someone else elsewhere in the note merges instead of being overwritten. Returns false when the note is gone.
+ *
+ * @param base The text the editor showed when the user made this edit. A text field sends its whole new value, and a
+ *   remote edit may have reached the document after the field last showed it. The user's change is then worked out
+ *   from `base` and moved past that remote edit (approximated as one change, by common prefix and suffix), so the
+ *   remote edit is kept instead of being read as something the user deleted, and the user's edit lands where they
+ *   made it. Defaults to the current text.
+ */
+export function setNoteText(board: Board, id: string, text: string, base?: string): boolean {
+  const ytext = liveShape(board, id)?.get("text");
+  if (!(ytext instanceof Y.Text)) return false;
+  const live = ytext.toString();
+  const shown = base ?? live;
+  const local = textChange(shown, text.slice(0, BOARD_LIMITS.maxNoteChars));
+  const remote = textChange(shown, live);
+  // Positions in `shown` -> positions in `live`. Base text the remote change replaced is not in `live` any more.
+  const rEnd = remote.start + remote.removed;
+  const shift = remote.inserted.length - remote.removed;
+  const lEnd = local.start + local.removed;
+  const at =
+    local.start <= remote.start
+      ? local.start
+      : local.start >= rEnd
+        ? local.start + shift
+        : remote.start + remote.inserted.length;
+  // What the user deleted, minus what the remote change already replaced: a part before it and a part after it.
+  const before = local.start < remote.start ? Math.min(lEnd, remote.start) - local.start : 0;
+  const afterFrom = Math.max(local.start, rEnd);
+  const after = lEnd > afterFrom ? lEnd - afterFrom : 0;
   board.doc.transact(() => {
-    ytext.delete(start, current.length - start - end);
-    ytext.insert(start, next.slice(start, next.length - end));
+    if (after > 0) ytext.delete(afterFrom + shift, after);
+    if (before > 0) ytext.delete(local.start, before);
+    const room = BOARD_LIMITS.maxNoteChars - ytext.length;
+    if (local.inserted && room > 0) ytext.insert(at, local.inserted.slice(0, room));
   }, board.origin);
   return true;
 }
@@ -131,6 +160,11 @@ function readShape(id: string, shape: unknown): Shape | null {
     if (value !== undefined) raw[key] = value instanceof Y.Text ? value.toString() : value;
   }
   return parseShape(id, raw);
+}
+
+/** One shape by id through `parseShape`, or `null` when it is gone or invalid. Cheaper than `readShapes` for one id. */
+export function readShapeById(board: Board, id: string): Shape | null {
+  return readShape(id, board.shapes.get(id));
 }
 
 /**

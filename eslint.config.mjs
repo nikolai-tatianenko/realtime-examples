@@ -8,9 +8,13 @@ export default tseslint.config(
     ignores: [
       "**/dist/**",
       "**/.next/**",
+      "**/.next-e2e/**",
       "**/coverage/**",
       "**/next-env.d.ts",
       "**/node_modules/**",
+      "e2e/.output/**",
+      "playwright-report/**",
+      "test-results/**",
     ],
   },
   js.configs.recommended,

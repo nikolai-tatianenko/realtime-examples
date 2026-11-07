@@ -139,6 +139,14 @@ describe("/rooms HTTP API", () => {
     expect((await (await call("/rooms")).json()).rooms).toHaveLength(10);
   });
 
+  it("takes the creation budget from the limits, so a test stack can raise it", async () => {
+    const { create } = await boot({ maxCreatesPerMinute: 2 });
+
+    expect((await create("One")).status).toBe(201);
+    expect((await create("Two")).status).toBe(201);
+    expect((await create("Three")).status).toBe(429);
+  });
+
   it("answers 507 with a plain error once the workspace cap is reached", async () => {
     const { call, create } = await boot({ maxWorkspaces: 2 });
     expect((await create("One")).status).toBe(201);

@@ -55,7 +55,7 @@ export function createRateLimiter(max: number, windowMs: number, now: () => numb
   };
 }
 
-export const createCreationLimiter = () => createRateLimiter(MAX_CREATES_PER_WINDOW, CREATE_WINDOW_MS);
+export const createCreationLimiter = (max = MAX_CREATES_PER_WINDOW) => createRateLimiter(max, CREATE_WINDOW_MS);
 
 /** Reads at most `limit` bytes; resolves null as soon as the body is longer. */
 function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
