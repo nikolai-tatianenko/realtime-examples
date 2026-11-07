@@ -1,12 +1,14 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { DocPeer, Shape } from "@realtime/protocol";
-import { addShape, createBoard, readShapes, updateShape } from "@realtime/whiteboard";
+import { addShape, createBoard, deleteShape, readShapes, updateShape } from "@realtime/whiteboard";
 import { describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { BoardArea } from "./BoardArea";
 import { BoardView, type BoardViewProps } from "./BoardView";
+import { BOARD_HEIGHT, BOARD_WIDTH } from "./geometry";
+import { Notices } from "./Notices";
 
 const normalizeRectCalls = vi.hoisted(() => ({ xs: [] as number[] }));
 vi.mock("./geometry", async (importOriginal) => {
@@ -41,6 +43,7 @@ const base: BoardViewProps = {
   selectedId: null,
   locks: {},
   actions: { setColor: noop, bringToFront: noop, deleteSelected: noop },
+  history: { canUndo: true, canRedo: true, undo: noop, redo: noop },
   onToolChange: noop,
   onNoteText: noop,
   onNoteBlur: noop,
@@ -299,6 +302,12 @@ describe("selection UI", () => {
     render(<BoardView {...base} shapes={[rect]} selectedId="r" />);
     screen.getByRole("radio", { name: "Select" }).focus();
     await userEvent.tab();
+    expect(screen.getByTestId("undo")).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByTestId("redo")).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByTestId("board-surface")).toHaveFocus(); // the shape actions sit below the board
+    await userEvent.tab();
     expect(screen.getByRole("button", { name: "Ink" })).toHaveFocus();
     for (let i = 0; i < 8; i++) await userEvent.tab();
     expect(screen.getByTestId("bring-to-front")).toHaveFocus();
@@ -315,6 +324,35 @@ describe("selection UI", () => {
       ["Delete", false],
       ["Escape", false],
     ]);
+  });
+
+  it("adds nothing above the board when a shape is selected, so a drag that starts by selecting does not jump", () => {
+    const shape = s({ id: "r" });
+    const above = () => {
+      const surface = screen.getByTestId("board-surface");
+      const before: string[] = [];
+      for (let el = surface.previousElementSibling; el; el = el.previousElementSibling) {
+        before.push(el.getAttribute("data-test-id") ?? el.tagName);
+      }
+      return before;
+    };
+    const { rerender } = render(<BoardView {...base} shapes={[shape]} />);
+    const unselected = above();
+
+    rerender(<BoardView {...base} shapes={[shape]} selectedId="r" />);
+
+    expect(screen.getByTestId("shape-toolbar")).toBeInTheDocument();
+    expect(above()).toEqual(unselected);
+  });
+
+  it("sends a note edit with the text the field showed, so a remote edit that arrived meanwhile is kept", async () => {
+    const onNoteText = vi.fn();
+    const note = s({ id: "n", type: "note", text: "Hi" });
+    render(<BoardView {...base} shapes={[note]} editingNoteId="n" onNoteText={onNoteText} />);
+
+    await userEvent.type(screen.getByTestId("note-text-n"), "!");
+
+    expect(onNoteText).toHaveBeenLastCalledWith("n", "Hi!", "Hi");
   });
 
   it("ignores Delete, Backspace, Escape and arrows while typing in a note", async () => {
@@ -372,5 +410,196 @@ describe("rendering cost", () => {
     act(() => void updateShape(board, ids[1]!, { x: 222 }));
     expect(normalizeRectCalls.xs).toEqual([222]);
     expect(screen.getByTestId(`shape-${ids[1]}`)).toBeInTheDocument();
+  });
+});
+
+describe("Undo and redo in the view", () => {
+  const history = () => ({ canUndo: true, canRedo: true, undo: vi.fn(), redo: vi.fn() });
+
+  it("has labelled Undo and Redo buttons that are disabled when there is nothing to do", () => {
+    const { rerender } = render(<BoardView {...base} history={{ ...history(), canUndo: false, canRedo: false }} />);
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Redo" })).toBeDisabled();
+    rerender(<BoardView {...base} history={history()} />);
+    expect(screen.getByTestId("undo")).toBeEnabled();
+    expect(screen.getByTestId("redo")).toBeEnabled();
+  });
+
+  it("calls undo and redo from the buttons", async () => {
+    const h = history();
+    render(<BoardView {...base} history={h} />);
+    await userEvent.click(screen.getByTestId("undo"));
+    await userEvent.click(screen.getByTestId("redo"));
+    expect(h.undo).toHaveBeenCalledTimes(1);
+    expect(h.redo).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ctrl", "{Control>}z{/Control}", "undo"],
+    ["meta", "{Meta>}z{/Meta}", "undo"],
+    ["ctrl+shift", "{Control>}{Shift>}z{/Shift}{/Control}", "redo"],
+    ["meta+shift", "{Meta>}{Shift>}z{/Shift}{/Meta}", "redo"],
+  ] as const)("%s+Z on the board surface calls %s", async (_name, keys, which) => {
+    const h = history();
+    render(<BoardView {...base} history={h} />);
+    screen.getByTestId("board-surface").focus();
+    await userEvent.keyboard(keys);
+    expect(h[which]).toHaveBeenCalledTimes(1);
+    expect(h[which === "undo" ? "redo" : "undo"]).not.toHaveBeenCalled();
+  });
+
+  it("never takes Ctrl+Z from the note editor, another input, a contenteditable or a toolbar button", async () => {
+    const h = history();
+    const note = s({ id: "n", type: "note", text: "Hi" });
+    render(
+      <div>
+        <BoardView {...base} history={h} shapes={[note]} editingNoteId="n" />
+        <input aria-label="outside input" />
+        <div contentEditable suppressContentEditableWarning data-test-id="editor" tabIndex={0}>
+          <p>document text</p>
+        </div>
+      </div>,
+    );
+    for (const el of [
+      screen.getByTestId("note-text-n"),
+      screen.getByTestId("tool-pen"),
+      screen.getByTestId("undo"),
+      screen.getByLabelText("outside input"),
+    ]) {
+      el.focus();
+      await userEvent.keyboard("{Control>}z{/Control}");
+      await userEvent.keyboard("{Meta>}{Shift>}z{/Shift}{/Meta}");
+    }
+    // Events from a contenteditable inside the board (a rich-text child) are not taken either.
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    editable.tabIndex = 0;
+    screen.getByTestId("board").appendChild(editable);
+    editable.focus();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(h.undo).not.toHaveBeenCalled();
+    expect(h.redo).not.toHaveBeenCalled();
+  });
+});
+
+describe("Notices", () => {
+  const notice = {
+    id: "n1",
+    kind: "deleted" as const,
+    message: "Someone deleted a shape you were editing",
+    copy: s({ id: "gone" }),
+  };
+
+  it("is a polite live region that is present even when empty", () => {
+    const { rerender } = render(<Notices notices={[]} onDismiss={noop} onRestore={noop} />);
+    const region = screen.getByRole("status", { name: "Board notices" });
+    expect(region).toBeEmptyDOMElement();
+    rerender(<Notices notices={[notice]} onDismiss={noop} onRestore={noop} />);
+    expect(region).toHaveTextContent("Someone deleted a shape you were editing");
+    expect(region).not.toHaveTextContent(/Restore|Dismiss/); // the buttons are not read out as part of the message
+  });
+
+  it("offers Restore only on deleted notices, and every notice can be dismissed", async () => {
+    const onDismiss = vi.fn();
+    const onRestore = vi.fn();
+    const moved = { id: "n2", kind: "moved" as const, message: "Ben moved that shape at the same time" };
+    render(<Notices notices={[notice, moved]} onDismiss={onDismiss} onRestore={onRestore} />);
+    expect(screen.getAllByRole("button", { name: "Restore" })).toHaveLength(1);
+    await userEvent.click(screen.getByTestId("notice-restore-n1"));
+    expect(onRestore).toHaveBeenCalledWith("n1");
+    await userEvent.click(screen.getByTestId("notice-dismiss-n2"));
+    expect(onDismiss).toHaveBeenCalledWith("n2");
+  });
+});
+
+describe("Notices and history in the board area", () => {
+  const me: DocPeer = { name: "Ada", color: "#aa3300" };
+  const setupPair = () => {
+    const mine = createBoard(new Y.Doc());
+    const theirs = createBoard(new Y.Doc());
+    const awareness = new Awareness(mine.doc);
+    awareness.setLocalState({ user: me });
+    const session = { doc: mine.doc, provider: { awareness } } as never;
+    const view = render(<BoardArea board={mine} session={session} me={me} peers={[]} />);
+    const surface = screen.getByTestId("board-surface");
+    // jsdom has no layout: make the surface 1:1 with board units so client coordinates are board coordinates.
+    surface.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: BOARD_WIDTH, height: BOARD_HEIGHT, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
+    const sync = (from: typeof mine, to: typeof mine) =>
+      act(() => Y.applyUpdate(to.doc, Y.encodeStateAsUpdate(from.doc), "remote"));
+    const click = (x: number, y: number) => {
+      const fire = (type: string) =>
+        act(
+          () =>
+            void surface.dispatchEvent(
+              new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: y }),
+            ),
+        );
+      fire("pointerdown");
+      fire("pointerup");
+    };
+    return { mine, theirs, sync, click, ...view };
+  };
+
+  it("announces a deleted notice, and Restore brings back a selected shape with the same look under a new id", async () => {
+    const { mine, theirs, sync, click } = setupPair();
+    act(() => void addShape(mine, { type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#2563eb" }));
+    const original = readShapes(mine)[0]!;
+    sync(mine, theirs);
+    click(150, 150);
+    expect(screen.getByTestId("selection-status")).toHaveTextContent("Selected rectangle");
+    act(() => void deleteShape(theirs, original.id));
+    sync(theirs, mine);
+    expect(screen.getByRole("status", { name: "Board notices" })).toHaveTextContent(
+      "Someone deleted a shape you were editing",
+    );
+    expect(screen.getByRole("status", { name: "Board notices" })).not.toHaveTextContent(/Restore|Dismiss/);
+    expect(screen.getByTestId("notice-1")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    const [restored] = readShapes(mine);
+    expect(restored).toMatchObject({ type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#2563eb" });
+    expect(restored!.id).not.toBe(original.id);
+    expect(screen.getByTestId(`shape-${restored!.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId("selection-status")).toHaveTextContent("Selected rectangle");
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("dismisses a notice, and shows none for a shape I did not touch", async () => {
+    const { mine, theirs, sync, click } = setupPair();
+    act(() => void addShape(mine, { type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#2563eb" }));
+    act(() => void addShape(mine, { type: "rect", x: 900, y: 500, w: 50, h: 50, color: "#2563eb" }));
+    const [a, b] = readShapes(mine);
+    sync(mine, theirs);
+    act(() => void deleteShape(theirs, b!.id));
+    sync(theirs, mine);
+    expect(screen.queryByTestId(/^notice-restore-/)).toBeNull();
+    click(150, 150);
+    act(() => void deleteShape(theirs, a!.id));
+    sync(theirs, mine);
+    await userEvent.click(screen.getByTestId(/^notice-dismiss-/));
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("Undo and Ctrl+Z revert only my change; another user's shape stays, and Undo disables when nothing is left", async () => {
+    const { mine, theirs, sync } = setupPair();
+    expect(screen.getByTestId("undo")).toBeDisabled();
+    act(() => void addShape(mine, { type: "rect", x: 10, y: 10, w: 50, h: 50, color: "#2563eb" }));
+    mine.undo.stopCapturing();
+    act(() => void addShape(theirs, { type: "ellipse", x: 300, y: 10, w: 50, h: 50, color: "#16a34a" }));
+    sync(theirs, mine);
+    expect(readShapes(mine)).toHaveLength(2);
+    await userEvent.click(screen.getByTestId("undo"));
+    expect(readShapes(mine).map((x) => x.type)).toEqual(["ellipse"]);
+    expect(screen.getByTestId("undo")).toBeDisabled();
+    expect(screen.getByTestId("redo")).toBeEnabled();
+    screen.getByTestId("board-surface").focus();
+    await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(
+      readShapes(mine)
+        .map((x) => x.type)
+        .sort(),
+    ).toEqual(["ellipse", "rect"]);
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(readShapes(mine).map((x) => x.type)).toEqual(["ellipse"]);
   });
 });

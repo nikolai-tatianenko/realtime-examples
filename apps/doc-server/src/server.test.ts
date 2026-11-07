@@ -134,6 +134,44 @@ describe("doc server", () => {
     expect(await new Promise<number>((resolve) => ws.once("close", resolve))).toBe(1003);
   });
 
+  it("closes a connection that sends a frame over the 1 MiB limit with 1009 and keeps serving everyone else", async () => {
+    const { server } = await boot();
+    const watcher = client(server.port);
+    await synced(watcher.provider);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/lobby`, { origin: ORIGIN });
+    sockets2.push(ws);
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+    ws.send(Buffer.alloc(1024 * 1024 + 1));
+
+    expect(await new Promise<number>((resolve) => ws.once("close", resolve))).toBe(1009);
+    // The server process is still up and still relays.
+    const late = client(server.port);
+    await synced(late.provider);
+    watcher.text.insert(0, "still here");
+    await expect.poll(() => late.text.toString()).toBe("still here");
+  });
+
+  it.each([
+    ["to an invalid room path", "/..%2Fetc", {}],
+    ["over the per-address limit", "/lobby", { maxConnectionsPerIpPerRoom: 1 }],
+  ])("survives an oversized frame from a socket refused %s", async (_, path, limits) => {
+    const { server } = await boot(undefined, 0, limits as Partial<DocServerLimits>);
+    const first = client(server.port); // holds the one slot of this address in "lobby" in the limit case
+    await synced(first.provider);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}${path}`, { origin: ORIGIN });
+    sockets2.push(ws);
+    ws.on("error", () => {});
+    ws.once("open", () => ws.send(Buffer.alloc(1024 * 1024 + 1)));
+    await new Promise((resolve) => ws.once("close", resolve));
+
+    // The server process is still up: it answers HTTP, and a new client in another room completes its sync.
+    const res = await fetch(`http://127.0.0.1:${server.port}/rooms`);
+    expect(res.status).toBe(200);
+    await synced(client(server.port, "other").provider);
+  });
+
   describe("document size cap", () => {
     /** A sync "update" frame, [type=0][sub=2][len][update], carrying `text` inserted into a fresh replica. */
     const frameOf = (update: Uint8Array) => {

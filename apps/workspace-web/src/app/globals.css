@@ -320,6 +320,35 @@ button:disabled {
   background: var(--accent);
   color: var(--on-accent);
 }
+.tool:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.tool:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-left-width: 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.notice > span {
+  flex: 1 1 14rem;
+}
 .board-surface {
   display: block;
   width: 100%;
@@ -330,6 +359,10 @@ button:disabled {
   background: var(--surface);
   touch-action: none;
   user-select: none;
+}
+/* The shape actions sit below the board (see BoardView). */
+.board-surface + .toolbar {
+  margin-top: 0.75rem;
 }
 .board-surface[data-tool="pen"],
 .board-surface[data-tool="rect"],

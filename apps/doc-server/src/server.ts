@@ -7,7 +7,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { createCreationLimiter, handleHttp } from "./http";
+import { createCreationLimiter, handleHttp, MAX_CREATES_PER_WINDOW } from "./http";
 import { createRegistry, DEFAULT_MAX_WORKSPACES } from "./registry";
 import { createStore } from "./store";
 
@@ -65,6 +65,8 @@ export interface DocServerLimits {
   maxRooms: number;
   /** Workspaces the registry holds; `POST /rooms` answers 507 beyond it. */
   maxWorkspaces: number;
+  /** Workspace creations per source address per minute; `POST /rooms` answers 429 beyond it. */
+  maxCreatesPerMinute: number;
 }
 const DEFAULT_LIMITS: DocServerLimits = {
   maxConnectionsPerRoom: 100,
@@ -80,6 +82,7 @@ const DEFAULT_LIMITS: DocServerLimits = {
   maxStructsPerRoom: 500_000,
   maxRooms: 200,
   maxWorkspaces: DEFAULT_MAX_WORKSPACES,
+  maxCreatesPerMinute: MAX_CREATES_PER_WINDOW,
 };
 const MAX_AWARENESS_STATE_CHARS = 1024;
 /** Echoes carry every peer in the room, so this bounds room size for honest clients and work per frame for others. */
@@ -166,7 +169,7 @@ export async function startDocServer({
   const store = createStore(dataDir);
   const registry = createRegistry(dataDir, { maxWorkspaces: limits.maxWorkspaces });
   const rooms = new Map<string, Room>();
-  const allowCreate = createCreationLimiter();
+  const allowCreate = createCreationLimiter(limits.maxCreatesPerMinute);
 
   const httpServer = createServer((req, res) => {
     void handleHttp(req, res, {
@@ -394,6 +397,11 @@ export async function startDocServer({
   }
 
   wss.on("connection", (ws, req) => {
+    // `ws` reports a bad frame (one over `maxPayload`, invalid UTF-8, a protocol error) as an "error" event and closes
+    // the socket itself (1009 for an oversized frame), and "close" below cleans up. Without a listener the event
+    // would be thrown and take the whole server down, so one client could stop every room. It comes first: a socket
+    // refused below (bad room, over a limit) can still send a frame before its close completes.
+    ws.on("error", () => {});
     const name = roomFromPath(req.url);
     if (!name) return ws.close(1008, "invalid room");
 

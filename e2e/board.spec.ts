@@ -1,0 +1,113 @@
+import { addNote, centre, drag, drawShape, openNote, pickTool, readShape, selectAt } from "./support/board";
+import { allowConsoleError, createWorkspace, expect, newUserContext, openUser, stackUrls, test } from "./support/users";
+
+test("a stroke drawn by one user appears for the other", async ({ browser }) => {
+  const workspace = await createWorkspace("Sketch");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+
+  const id = await drawShape(alice.page, "pen", { x: 200, y: 200 }, { x: 600, y: 420 });
+
+  const stroke = (page: typeof alice.page) => page.getByTestId(`shape-${id}`);
+  await expect(stroke(bob.page)).toBeVisible();
+  await expect(bob.page.getByTestId("board-count")).toHaveText("1 shape");
+  expect(await stroke(bob.page).evaluate((el) => el.tagName)).toBe("polyline");
+  expect(await stroke(bob.page).getAttribute("points")).toBe(await stroke(alice.page).getAttribute("points"));
+  expect(await stroke(bob.page).getAttribute("stroke")).toBe(await stroke(alice.page).getAttribute("stroke"));
+});
+
+test("a rectangle, ellipse, arrow and note can be created and edited", async ({ browser }) => {
+  const workspace = await createWorkspace("All shapes");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+
+  const rect = await drawShape(alice.page, "rect", { x: 100, y: 100 }, { x: 300, y: 220 });
+  const ellipse = await drawShape(alice.page, "ellipse", { x: 400, y: 100 }, { x: 600, y: 240 });
+  const arrow = await drawShape(alice.page, "arrow", { x: 700, y: 120 }, { x: 900, y: 260 });
+  const note = await addNote(alice.page, { x: 1000, y: 100 }, "Ship on Friday");
+
+  await expect(bob.page.getByTestId("board-count")).toHaveText("4 shapes");
+  await expect(bob.page.getByTestId(`shape-${rect}`)).toHaveJSProperty("tagName", "rect");
+  await expect(bob.page.getByTestId(`shape-${ellipse}`)).toHaveJSProperty("tagName", "ellipse");
+  await expect(bob.page.getByTestId(`shape-${arrow}`).locator("line")).toHaveCount(1);
+  await expect(bob.page.getByTestId(`shape-${note}`)).toContainText("Ship on Friday");
+
+  // Edit each one from the other window: recolour, move by drag, nudge by keyboard, and retype the note.
+  await selectAt(bob.page, { x: 200, y: 160 });
+  await bob.page.getByTestId("color-16a34a").click();
+  await expect(alice.page.getByTestId(`shape-${rect}`)).toHaveAttribute("stroke", "#16a34a");
+
+  const ellipseBefore = (await readShape(bob.page, ellipse))!;
+  await pickTool(bob.page, "select");
+  await drag(bob.page, centre(ellipseBefore), { x: centre(ellipseBefore).x + 100, y: centre(ellipseBefore).y + 300 });
+  await expect.poll(async () => (await readShape(alice.page, ellipse))?.y).toBeCloseTo(ellipseBefore.y + 300, 0);
+
+  const arrowBefore = (await readShape(bob.page, arrow))!;
+  await selectAt(bob.page, centre(arrowBefore));
+  await bob.page.getByTestId("board-surface").focus();
+  await bob.page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(async () => (await readShape(alice.page, arrow))?.x).toBe(arrowBefore.x + 10);
+
+  const field = await openNote(bob.page, (await readShape(bob.page, note))!);
+  await field.pressSequentially(", not Monday");
+  await expect(alice.page.getByTestId(`shape-${note}`)).toContainText("Ship on Friday, not Monday");
+});
+
+test("text typed into the same note by two users at once merges and is equal on both screens", async ({ browser }) => {
+  const workspace = await createWorkspace("One note");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+  const note = await addNote(alice.page, { x: 300, y: 300 }, "Plan: ");
+  await expect(bob.page.getByTestId(`shape-${note}`)).toContainText("Plan:");
+
+  // Both open the note for editing.
+  const shape = (await readShape(alice.page, note))!;
+  for (const page of [alice.page, bob.page]) await openNote(page, shape);
+
+  const aliceText = "alice types this";
+  const bobText = "BOB TYPES THAT";
+  await Promise.all([
+    alice.page.getByTestId(`note-text-${note}`).pressSequentially(aliceText, { delay: 20 }),
+    bob.page.getByTestId(`note-text-${note}`).pressSequentially(bobText, { delay: 20 }),
+  ]);
+
+  const text = async (page: typeof alice.page) => (await readShape(page, note))?.text ?? "";
+  await expect.poll(async () => (await text(alice.page)) === (await text(bob.page))).toBe(true);
+  const merged = await text(alice.page);
+  // Nothing typed is lost, and each person's characters keep their order.
+  expect(merged.length).toBe("Plan: ".length + aliceText.length + bobText.length);
+  const subsequence = (needle: string, hay: string) => {
+    let i = 0;
+    for (const ch of hay) if (ch === needle[i]) i++;
+    return i === needle.length;
+  };
+  expect(merged.startsWith("Plan: ")).toBe(true);
+  expect(subsequence(aliceText, merged)).toBe(true);
+  expect(subsequence(bobText, merged)).toBe(true);
+  // Both screens show it.
+  for (const page of [alice.page, bob.page]) {
+    await expect(page.getByTestId(`note-text-${note}`)).toHaveValue(merged);
+  }
+});
+
+test("an unknown workspace id shows the does-not-exist page and creates nothing", async ({ browser }) => {
+  const id = "nobody-made-this-one";
+  // The page asks GET /rooms/<id>; the server's 404 is the answer the page needs, and Chromium logs every 4xx/5xx
+  // response as a console error. That one line is expected here and nowhere else.
+  allowConsoleError(/the server responded with a status of 404/, "GET /rooms/<unknown id> answers 404 by design", {
+    url: new RegExp(`/rooms/${id}$`),
+  });
+  const context = await newUserContext(browser, "Visitor");
+  const page = await context.newPage();
+  const sockets: string[] = [];
+  page.on("websocket", (ws) => sockets.push(ws.url()));
+
+  await page.goto(`${stackUrls().webUrl}/w/${id}`);
+
+  await expect(page.getByTestId("workspace-not-found")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "This workspace does not exist" })).toBeVisible();
+  await expect(page.getByTestId("workspace-create-missing")).toBeVisible();
+  expect(sockets, "no socket is opened for an unknown room").toEqual([]);
+  const rooms = (await (await fetch(`${stackUrls().apiUrl}/rooms`)).json()) as { rooms: Array<{ id: string }> };
+  expect(rooms.rooms.map((r) => r.id)).not.toContain(id);
+});

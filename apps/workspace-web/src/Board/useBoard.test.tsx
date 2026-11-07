@@ -1,6 +1,14 @@
 import { act, renderHook } from "@testing-library/react";
 import { BOARD_LIMITS, type DocPeer } from "@realtime/protocol";
-import { addShape, createBoard, observeShapes, readShapes, updateShape, type Board } from "@realtime/whiteboard";
+import {
+  addShape,
+  createBoard,
+  deleteShape,
+  observeShapes,
+  readShapes,
+  updateShape,
+  type Board,
+} from "@realtime/whiteboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -287,6 +295,8 @@ describe("useBoard selection and moving", () => {
     expect(shapeOf(id)).toMatchObject({ x: 150, y: 120 });
     expect(writes.length).toBeLessThanOrEqual(3);
     expect(localState().dragging).toBeNull();
+    act(() => void vi.advanceTimersByTime(500)); // the moved-notice check, which finds nothing to report
+    expect(result.current.notices).toEqual([]);
     expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
     stop();
   });
@@ -561,5 +571,256 @@ describe("useBoard selection and moving", () => {
     act(() => result.current.handlers.onPointerUp({ x: 150, y: 150 }));
     expect(result.current.selectedId).toBeNull();
     expect(shapeOf(id).x).toBe(100);
+  });
+});
+
+describe("useBoard conflicts and history", () => {
+  const rect = (over: Partial<Parameters<typeof addShape>[1]> = {}) =>
+    addShape(board, { type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#112233", ...over });
+  const shapeOf = (id: string) => readShapes(board).find((s) => s.id === id)!;
+  const localState = () => awareness.getLocalState() as Record<string, unknown>;
+  /** A second replica of the same board; `fromThem` brings its changes here as a remote update. */
+  const replica = () => {
+    const theirs = createBoard(new Y.Doc());
+    Y.applyUpdate(theirs.doc, Y.encodeStateAsUpdate(board.doc), "remote");
+    const fromThem = () => act(() => Y.applyUpdate(board.doc, Y.encodeStateAsUpdate(theirs.doc), "remote"));
+    return { theirs, fromThem };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(3_000_000);
+  });
+
+  it("shows a deleted notice and ends the gesture when someone deletes the shape I am dragging", () => {
+    const id = rect();
+    const { theirs, fromThem } = replica();
+    const { result } = setup();
+    const before = board.undo.captureTimeout;
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    expect(localState().dragging).toMatchObject({ id });
+    expect(board.undo.captureTimeout).toBe(Infinity);
+    act(() => void deleteShape(theirs, id));
+    fromThem();
+    expect(result.current.notices).toMatchObject([{ kind: "deleted", copy: { type: "rect", x: 120 } }]);
+    expect(localState().dragging).toBeNull();
+    expect(board.undo.captureTimeout).toBe(before);
+    act(() => result.current.handlers.onPointerMove({ x: 300, y: 300 }));
+    expect(localState().dragging).toBeNull(); // the gesture is over, nothing keeps publishing a dead id
+    act(() => result.current.handlers.onPointerUp({ x: 300, y: 300 }));
+    expect(result.current.notices).toHaveLength(1);
+    expect(readShapes(board)).toHaveLength(0);
+  });
+
+  it("shows a deleted notice when someone deletes the shape I have selected, and Restore selects the new one", () => {
+    const id = rect();
+    const { theirs, fromThem } = replica();
+    const { result } = setup();
+    act(() => result.current.select(id));
+    act(() => void deleteShape(theirs, id));
+    fromThem();
+    expect(result.current.selectedId).toBeNull();
+    expect(result.current.notices).toHaveLength(1);
+    act(() => result.current.restoreNotice(result.current.notices[0]!.id));
+    const [restored] = readShapes(board);
+    expect(restored).toMatchObject({ type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#112233" });
+    expect(restored!.id).not.toBe(id);
+    expect(result.current.selectedId).toBe(restored!.id);
+    expect(localState().selected).toBe(restored!.id);
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it("shows a deleted notice for a note I am editing, and for one I edited a moment ago", () => {
+    const id = addShape(board, { type: "note", x: 0, y: 0, w: 240, h: 140, color: "#ca8a04", text: "Plan" });
+    const { theirs, fromThem } = replica();
+    const { result } = setup();
+    act(() => result.current.setTool("note"));
+    act(() => result.current.handlers.onPointerUp({ x: 10, y: 10 })); // opens the existing note for editing
+    expect(result.current.editingNoteId).toBe(id);
+    act(() => result.current.setNoteText(id, "Plan B"));
+    act(() => result.current.stopEditing());
+    act(() => void vi.advanceTimersByTime(1_500));
+    act(() => void deleteShape(theirs, id));
+    fromThem();
+    expect(result.current.notices).toMatchObject([{ kind: "deleted", copy: { type: "note", text: "Plan B" } }]);
+  });
+
+  it("shows nothing when someone deletes a shape I never touched", () => {
+    const id = rect();
+    const { theirs, fromThem } = replica();
+    const { result } = setup();
+    act(() => void deleteShape(theirs, id));
+    fromThem();
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it("shows exactly one moved notice naming the peer when another drag won the position", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    awareness
+      .getStates()
+      .set(9, { user: { name: "Ben", color: "#0044aa" }, dragging: { id, at: Date.now() } } as never);
+    act(() => awareness.emit("change", [{ added: [9], updated: [], removed: [] }, "test"]));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    expect(shapeOf(id)).toMatchObject({ x: 200, y: 150 });
+    const { theirs, fromThem } = replica(); // sees my drag, then writes after it
+    updateShape(theirs, id, { x: 640, y: 480 }); // Ben's write lands after mine
+    fromThem();
+    act(() => void vi.advanceTimersByTime(499));
+    expect(result.current.notices).toEqual([]);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(result.current.notices).toMatchObject([
+      { kind: "moved", message: "Ben moved that shape at the same time; the board kept their position" },
+    ]);
+    act(() => void vi.advanceTimersByTime(5_000));
+    expect(result.current.notices).toHaveLength(1);
+  });
+
+  it("shows no moved notice when my drag's position stood, or for a click", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    act(() => result.current.handlers.onPointerDown({ x: 250, y: 200 }));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(shapeOf(id)).toMatchObject({ x: 200, y: 150 });
+    expect(result.current.notices).toEqual([]);
+  });
+
+  /** Drags the rectangle from (150,150) to (250,200), so it ends at x 200, y 150. */
+  const dragAway = (result: ReturnType<typeof setup>["result"]) => {
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+  };
+
+  it("does not blame anyone when my own arrow-key nudge moved the shape after the drag", () => {
+    const id = rect();
+    const { result } = setup();
+    dragAway(result);
+    act(() => void result.current.handlers.onKey("ArrowRight", false));
+    expect(shapeOf(id).x).toBe(201);
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it("does not blame anyone when I undo the drag within 500 ms", () => {
+    const id = rect();
+    const { result } = setup();
+    dragAway(result);
+    act(() => result.current.history.undo());
+    expect(shapeOf(id).x).toBe(100);
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it("does not blame anyone when I drag the same shape again within 500 ms", () => {
+    const id = rect();
+    const { result } = setup();
+    dragAway(result);
+    act(() => void vi.advanceTimersByTime(200));
+    act(() => result.current.handlers.onPointerDown({ x: 250, y: 200 }));
+    act(() => result.current.handlers.onPointerMove({ x: 270, y: 200 }));
+    act(() => result.current.handlers.onPointerUp({ x: 350, y: 250 }));
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(shapeOf(id).x).toBe(300);
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it("ignores undo and redo while a drag is in progress", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => void updateShape(board, id, { color: "#445566" }));
+    board.undo.stopCapturing();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    act(() => result.current.history.undo());
+    expect(shapeOf(id)).toMatchObject({ x: 120, color: "#445566" });
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    act(() => result.current.history.undo());
+    expect(shapeOf(id)).toMatchObject({ x: 100, color: "#445566" });
+  });
+
+  it("clears the moved timer on unmount", () => {
+    rect();
+    const { result, unmount } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 170, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 200 }));
+    unmount();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1); // the Awareness interval
+  });
+
+  it("tracks whether there is anything to undo or redo from the undo manager's events", () => {
+    const { result } = setup();
+    expect(result.current.history).toMatchObject({ canUndo: false, canRedo: false });
+    act(() => result.current.setTool("rect"));
+    act(() => result.current.handlers.onPointerDown({ x: 10, y: 10 }));
+    act(() => result.current.handlers.onPointerUp({ x: 100, y: 100 }));
+    expect(result.current.history).toMatchObject({ canUndo: true, canRedo: false });
+    act(() => result.current.history.undo());
+    expect(readShapes(board)).toHaveLength(0);
+    expect(result.current.history).toMatchObject({ canUndo: false, canRedo: true });
+    act(() => result.current.history.redo());
+    expect(readShapes(board)).toHaveLength(1);
+    expect(result.current.history).toMatchObject({ canUndo: true, canRedo: false });
+    act(() => board.undo.clear());
+    expect(result.current.history).toMatchObject({ canUndo: false, canRedo: false });
+  });
+
+  it("undoes only my own changes: another user's survives, and my earlier delete and move still undo", () => {
+    const mineA = rect({ x: 10 });
+    const mineB = rect({ x: 500 });
+    board.undo.clear();
+    const { theirs, fromThem } = replica();
+    const { result } = setup();
+    act(() => void updateShape(board, mineA, { x: 50 }));
+    board.undo.stopCapturing();
+    act(() => void deleteShape(board, mineB));
+    board.undo.stopCapturing();
+    const theirShape = addShape(theirs, { type: "ellipse", x: 1, y: 1, w: 5, h: 5, color: "#445566" });
+    fromThem();
+    expect(result.current.shapes).toHaveLength(2);
+    act(() => result.current.history.undo()); // my delete comes back; their ellipse stays
+    expect(
+      readShapes(board)
+        .map((s) => s.id)
+        .sort(),
+    ).toEqual([mineA, mineB, theirShape].sort());
+    act(() => result.current.history.undo()); // my move is reverted
+    expect(shapeOf(mineA).x).toBe(10);
+    expect(shapeOf(theirShape)).toBeDefined();
+    expect(result.current.history.canUndo).toBe(false);
+  });
+
+  it("deselects a shape that undo removed", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("rect"));
+    act(() => result.current.handlers.onPointerDown({ x: 10, y: 10 }));
+    act(() => result.current.handlers.onPointerUp({ x: 100, y: 100 }));
+    act(() => result.current.setTool("select"));
+    act(() => result.current.select(readShapes(board)[0]!.id));
+    act(() => result.current.history.undo());
+    expect(result.current.selectedId).toBeNull();
+    expect(localState().selected).toBeNull();
+  });
+
+  it("undoes a whole split stroke in one step", () => {
+    const { result } = setup();
+    act(() => result.current.setTool("pen"));
+    act(() => result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    for (let i = 1; i < BOARD_LIMITS.maxPoints + 500; i++) {
+      act(() => result.current.handlers.onPointerMove({ x: i % 1500, y: 10 + (i % 7) }));
+    }
+    act(() => result.current.handlers.onPointerUp({ x: 1, y: 1 }));
+    expect(readShapes(board).length).toBeGreaterThan(1);
+    act(() => result.current.history.undo());
+    expect(readShapes(board)).toHaveLength(0);
+    expect(result.current.history.canUndo).toBe(false);
   });
 });

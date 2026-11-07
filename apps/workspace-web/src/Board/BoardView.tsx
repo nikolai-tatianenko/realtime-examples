@@ -30,8 +30,11 @@ export interface BoardViewProps {
   handlers: BoardHandlers;
   /** What the shape toolbar does to the selected shape. */
   actions: { setColor(color: string): void; bringToFront(): void; deleteSelected(): void };
+  /** Undo and redo of the local user's own changes. */
+  history: { canUndo: boolean; canRedo: boolean; undo(): void; redo(): void };
   onToolChange(tool: Tool): void;
-  onNoteText(id: string, text: string): void;
+  /** `base` is the text the field showed before this edit; the model works the change out from it. */
+  onNoteText(id: string, text: string, base: string): void;
   onNoteBlur(): void;
 }
 
@@ -58,6 +61,16 @@ export function BoardView(props: BoardViewProps) {
     .join(". ");
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Undo/redo only when the board surface itself has focus: the note editor, the document editor (which has its own
+    // undo) and any field keep their own Ctrl+Z.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") {
+      if (e.target === surface.current && !e.defaultPrevented) {
+        e.preventDefault();
+        if (e.shiftKey) props.history.redo();
+        else props.history.undo();
+      }
+      return;
+    }
     // Typing in a note or any field must never delete or move a shape; keys already used by the toolbar are left alone.
     if (e.defaultPrevented || isEditable(e.target)) return;
     // Arrow keys nudge only from the board itself, so they still operate the tool and swatch buttons.
@@ -75,25 +88,26 @@ export function BoardView(props: BoardViewProps) {
   return (
     <div className="board" data-test-id="board" onKeyDown={onKeyDown}>
       <Toolbar tool={tool} onToolChange={props.onToolChange} />
-      {selected && (
-        <div role="toolbar" aria-label={copy.shapeActionsLabel} className="toolbar" data-test-id="shape-toolbar">
-          <ColorPicker value={selected.color} onChange={props.actions.setColor} />
-          <button type="button" className="tool" data-test-id="bring-to-front" onClick={props.actions.bringToFront}>
-            {copy.bringToFront}
-          </button>
-          <button
-            type="button"
-            className="tool"
-            data-test-id="delete-shape"
-            onClick={() => {
-              props.actions.deleteSelected();
-              surface.current?.focus();
-            }}
-          >
-            {copy.deleteShape}
-          </button>
-        </div>
-      )}
+      <div role="group" aria-label={copy.historyLabel} className="toolbar" data-test-id="history-toolbar">
+        <button
+          type="button"
+          className="tool"
+          data-test-id="undo"
+          disabled={!props.history.canUndo}
+          onClick={props.history.undo}
+        >
+          {copy.undo}
+        </button>
+        <button
+          type="button"
+          className="tool"
+          data-test-id="redo"
+          disabled={!props.history.canRedo}
+          onClick={props.history.redo}
+        >
+          {copy.redo}
+        </button>
+      </div>
       <svg
         ref={surface}
         tabIndex={0}
@@ -131,7 +145,7 @@ export function BoardView(props: BoardViewProps) {
                   maxLength={NOTE_MAX}
                   autoFocus
                   value={shape.text ?? ""}
-                  onChange={(e) => props.onNoteText(shape.id, e.target.value)}
+                  onChange={(e) => props.onNoteText(shape.id, e.target.value, shape.text ?? "")}
                   onBlur={props.onNoteBlur}
                   onPointerDown={(e) => e.stopPropagation()}
                   onPointerUp={(e) => e.stopPropagation()}
@@ -174,6 +188,27 @@ export function BoardView(props: BoardViewProps) {
           </g>
         ))}
       </svg>
+      {/* Below the board, never above it: it appears when a press selects a shape, and anything inserted above would
+          move the board under the pointer of the drag that press starts. */}
+      {selected && (
+        <div role="toolbar" aria-label={copy.shapeActionsLabel} className="toolbar" data-test-id="shape-toolbar">
+          <ColorPicker value={selected.color} onChange={props.actions.setColor} />
+          <button type="button" className="tool" data-test-id="bring-to-front" onClick={props.actions.bringToFront}>
+            {copy.bringToFront}
+          </button>
+          <button
+            type="button"
+            className="tool"
+            data-test-id="delete-shape"
+            onClick={() => {
+              props.actions.deleteSelected();
+              surface.current?.focus();
+            }}
+          >
+            {copy.deleteShape}
+          </button>
+        </div>
+      )}
       <p className="visually-hidden" role="status" data-test-id="selection-status">
         {status}
       </p>

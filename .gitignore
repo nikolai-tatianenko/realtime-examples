@@ -13,3 +13,7 @@ apps/chat-server/data
 .jellybot
 apps/doc-server/data
 next-env.d.ts
+e2e/.output
+test-results
+playwright-report
+.next-e2e

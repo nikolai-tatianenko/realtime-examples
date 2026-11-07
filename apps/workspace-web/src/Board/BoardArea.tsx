@@ -2,6 +2,7 @@ import type { DocSession } from "@realtime/collab-editor";
 import type { DocPeer } from "@realtime/protocol";
 import type { Board } from "@realtime/whiteboard";
 import { BoardView } from "./BoardView";
+import { Notices } from "./Notices";
 import { useBoard } from "./useBoard";
 
 /** Props for {@link BoardArea}. */
@@ -30,11 +31,13 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         selectedId={b.selectedId}
         locks={b.locks}
         actions={b.actions}
+        history={b.history}
         handlers={b.handlers}
         onToolChange={b.setTool}
         onNoteText={b.setNoteText}
         onNoteBlur={b.stopEditing}
       />
+      <Notices notices={b.notices} onDismiss={b.dismissNotice} onRestore={b.restoreNotice} />
     </div>
   );
 }

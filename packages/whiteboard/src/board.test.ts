@@ -140,6 +140,64 @@ describe("concurrent edits", () => {
     expect(shapeOf(b, id)?.text).toBe("Bob: Hello Ann");
   });
 
+  it("a keystroke made on text the editor showed before a remote edit arrived keeps that remote edit", () => {
+    const { a, b, id } = twoUsers(note);
+    setNoteText(b, id, "Hello!");
+    sync(a, b); // B's "!" reaches A while A's field still shows "Hello"
+
+    // A types " Ann" at the end of what the field showed; the field sends its whole new value
+    setNoteText(a, id, "Hello Ann", "Hello");
+    sync(a, b);
+
+    expect(shapeOf(a, id)?.text).toBe("Hello Ann!");
+    expect(shapeOf(b, id)?.text).toBe("Hello Ann!");
+  });
+
+  /** B changes the note to `remote` and it reaches A while A's field still shows `shown`; A then makes `typed`. */
+  const staleEdit = (shown: string, remote: string, typed: string) => {
+    const { a, b, id } = twoUsers({ ...note, text: shown });
+    setNoteText(b, id, remote);
+    sync(a, b);
+    setNoteText(a, id, typed, shown);
+    sync(a, b);
+    expect(shapeOf(b, id)?.text).toBe(shapeOf(a, id)?.text);
+    return shapeOf(a, id)?.text;
+  };
+
+  it.each([
+    ["a remote insert before the caret keeps a local insert in place", "Hello", "XHello", "Hello Ann", "XHello Ann"],
+    [
+      "a remote insert before the caret keeps a local delete on the right character",
+      "Hello",
+      "XHello",
+      "Hell",
+      "XHell",
+    ],
+    ["a remote delete before the caret keeps a local insert in place", "Hello", "ello", "Hello Ann", "ello Ann"],
+    ["a remote edit after the caret leaves a local insert where it was", "Hello", "Hello!", "Hi Hello", "Hi Hello!"],
+    ["a remote edit after the caret leaves a local delete where it was", "Hello", "Hello!", "ello", "ello!"],
+  ])("%s", (_, shown, remote, typed, expected) => {
+    expect(staleEdit(shown, remote, typed)).toBe(expected);
+  });
+
+  it("a local delete over text someone else replaced keeps their new text and loses nothing else", () => {
+    // A deletes "lo W" while B's change of "o W" to "0-w" is in flight: A's "l" goes, B's "0-w" stays.
+    expect(staleEdit("Hello World", "Hell0-world", "Helorld")).toBe("Hel0-world");
+  });
+
+  it("overlapping stale edits of every shape never throw and converge", () => {
+    let seed = 7;
+    const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+    const edit = (t: string) => {
+      const at = rand(t.length + 1);
+      return t.slice(0, at) + "xyz".slice(0, rand(4)) + t.slice(Math.min(t.length, at + rand(4)));
+    };
+    for (let i = 0; i < 300; i++) {
+      const shown = "abcdefgh".slice(0, rand(9));
+      expect(() => staleEdit(shown, edit(shown), edit(shown))).not.toThrow();
+    }
+  });
+
   it.each([
     ["missing (plain http)", undefined],
     [
