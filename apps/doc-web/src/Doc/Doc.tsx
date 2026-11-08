@@ -1,5 +1,5 @@
 import { editorExtensions, useCollabDoc, type DocSession, type DocStatus } from "@realtime/collab-editor";
-import type { DocPeer } from "@realtime/protocol";
+import { docPeerSchema, type DocPeer } from "@realtime/protocol";
 import { useEditor } from "@tiptap/react";
 import { useEffect, useState } from "react";
 import { DocView } from "./DocView";
@@ -35,6 +35,9 @@ function DocSessionView({ session, status, peers, room }: DocSessionViewProps) {
     name: `Guest ${Math.floor(Math.random() * 100) + 1}`,
     color: COLORS[Math.floor(Math.random() * COLORS.length)]!,
   }));
+  // What the name field shows. `me` is what is published, and only ever holds a name the server accepts: an empty
+  // name would make it close the connection, and the provider would reconnect and send it again, forever.
+  const [nickname, setNickname] = useState(me.name);
 
   const editor = useEditor(
     {
@@ -54,8 +57,14 @@ function DocSessionView({ session, status, peers, room }: DocSessionViewProps) {
       status={status}
       peers={peers}
       room={room}
-      nickname={me.name}
-      onNicknameChange={(name) => setMe((current) => ({ ...current, name }))}
+      nickname={nickname}
+      onNicknameChange={(text) => {
+        setNickname(text);
+        setMe((current) => {
+          const next = docPeerSchema.safeParse({ ...current, name: text });
+          return next.success ? next.data : current; // keep the last valid name while the field is empty
+        });
+      }}
     />
   );
 }

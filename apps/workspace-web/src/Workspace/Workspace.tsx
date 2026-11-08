@@ -1,18 +1,17 @@
 "use client";
 
 import { editorExtensions, type DocSession, type DocStatus } from "@realtime/collab-editor";
-import { roomSchema, type DocPeer } from "@realtime/protocol";
+import { docPeerSchema, roomSchema, type DocPeer } from "@realtime/protocol";
 import type { Board } from "@realtime/whiteboard";
 import { useEditor } from "@tiptap/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createRoom } from "../api";
 import { copy } from "../copy";
+import { GUEST_COLORS } from "../palette";
 import { LookupErrorView, NotFoundView } from "./NotFoundView";
 import { useWorkspaceDoc, useWorkspaceLookup } from "./useWorkspaceDoc";
 import { WorkspaceView } from "./WorkspaceView";
-
-const COLORS = ["#d97706", "#2563eb", "#059669", "#db2777", "#7c3aed", "#dc2626"];
 
 /**
  * Gate for the workspace page. It checks the id and that the workspace exists, and only then renders
@@ -63,15 +62,23 @@ export function LiveWorkspace({ id, name }: { id: string; name: string }) {
   const { session, board, status, peers, full } = useWorkspaceDoc(id);
   // Random values are chosen after mount, never during render, or the server HTML would not match.
   const [me, setMe] = useState<DocPeer | null>(null);
+  // What the name field shows. `me` is what is published, and only ever holds a name the server accepts: an empty
+  // name would make it close the connection, and the provider would reconnect and send it again, forever.
+  const [nickname, setNickname] = useState("");
   useEffect(() => {
-    setMe({
-      name: `Guest ${Math.floor(Math.random() * 100) + 1}`,
-      color: COLORS[Math.floor(Math.random() * COLORS.length)]!,
-    });
+    const guest = `Guest ${Math.floor(Math.random() * 100) + 1}`;
+    setMe({ name: guest, color: GUEST_COLORS[Math.floor(Math.random() * GUEST_COLORS.length)]! });
+    setNickname(guest);
   }, []);
 
-  const onNicknameChange = (nickname: string) =>
-    setMe((current) => (current ? { ...current, name: nickname } : current));
+  const onNicknameChange = (text: string) => {
+    setNickname(text);
+    setMe((current) => {
+      if (!current) return current;
+      const next = docPeerSchema.safeParse({ ...current, name: text });
+      return next.success ? next.data : current; // keep the last valid name while the field is empty
+    });
+  };
 
   if (!session || !me) {
     return (
@@ -81,6 +88,7 @@ export function LiveWorkspace({ id, name }: { id: string; name: string }) {
         board={null}
         session={null}
         me={me}
+        nickname={nickname}
         peers={[]}
         status="connecting"
         full={false}
@@ -94,6 +102,7 @@ export function LiveWorkspace({ id, name }: { id: string; name: string }) {
       session={session}
       board={board}
       me={me}
+      nickname={nickname}
       peers={peers}
       status={status}
       full={full}
@@ -107,6 +116,7 @@ interface WorkspaceReadyProps {
   session: DocSession;
   board: Board | null;
   me: DocPeer;
+  nickname: string;
   peers: DocPeer[];
   status: DocStatus;
   full: boolean;
@@ -118,6 +128,8 @@ function WorkspaceReady({ session, me, full, ...rest }: WorkspaceReadyProps) {
     {
       extensions: editorExtensions(session, me),
       editable: !full,
+      // Tiptap's default under Next.js, stated so it stops warning on every render: the editor appears after mount.
+      immediatelyRender: false,
       editorProps: { attributes: { "aria-label": copy.documentLabel, "data-test-id": "workspace-editor" } },
     },
     [session],

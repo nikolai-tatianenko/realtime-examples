@@ -9,7 +9,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { createCreationLimiter, handleHttp, MAX_CREATES_PER_WINDOW } from "./http";
 import { createRegistry, DEFAULT_MAX_WORKSPACES } from "./registry";
-import { createStore } from "./store";
+import { cachedModifiedAt, createStore } from "./store";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
@@ -67,6 +67,17 @@ export interface DocServerLimits {
   maxWorkspaces: number;
   /** Workspace creations per source address per minute; `POST /rooms` answers 429 beyond it. */
   maxCreatesPerMinute: number;
+  /**
+   * Sync step 1 requests ("send me what I lack", answered with up to the whole document) one connection may send.
+   * An honest client sends one when it connects; beyond this the connection is closed with 1008, so one socket
+   * cannot make the server encode and queue the document again and again.
+   */
+  maxSyncRequestsPerConn: number;
+  /**
+   * Bytes a connection may have queued and not yet sent. A client that stops reading would otherwise make the
+   * server hold every broadcast for it in memory; beyond this it is closed with 1013 and nothing more is queued.
+   */
+  maxBufferedBytes: number;
 }
 const DEFAULT_LIMITS: DocServerLimits = {
   maxConnectionsPerRoom: 100,
@@ -83,7 +94,19 @@ const DEFAULT_LIMITS: DocServerLimits = {
   maxRooms: 200,
   maxWorkspaces: DEFAULT_MAX_WORKSPACES,
   maxCreatesPerMinute: MAX_CREATES_PER_WINDOW,
+  maxSyncRequestsPerConn: 2,
+  maxBufferedBytes: 16 * 1024 * 1024,
 };
+/** The development clients (doc-web 5174, workspace-web 3100), whether opened as localhost or as 127.0.0.1. */
+export const DEFAULT_ALLOWED_ORIGINS = [
+  "http://localhost:5174",
+  "http://127.0.0.1:5174",
+  "http://localhost:3100",
+  "http://127.0.0.1:3100",
+];
+/** After a failed snapshot write, wait this long before trying again, doubling up to the maximum. */
+const SAVE_RETRY_MS = 1_000;
+const SAVE_RETRY_MAX_MS = 60_000;
 const MAX_AWARENESS_STATE_CHARS = 1024;
 /** Echoes carry every peer in the room, so this bounds room size for honest clients and work per frame for others. */
 const MAX_AWARENESS_ENTRIES_PER_FRAME = 256;
@@ -114,6 +137,8 @@ interface Room {
   sizeExact: boolean;
   /** Drops the clocks of long-removed ids so `awareness.meta` tracks the room, not its history. */
   sweeper?: ReturnType<typeof setInterval>;
+  /** Delay before the next save attempt after a failed one; 0 while saves succeed. */
+  retryMs: number;
 }
 
 /** IPv6 text (valid per net.isIP) as eight 16-bit groups. */
@@ -176,7 +201,7 @@ export async function startDocServer({
       allowedOrigins,
       registry,
       online: (id) => rooms.get(id)?.conns.size ?? 0,
-      modifiedAt: (id) => store.modifiedAt(id),
+      modifiedAt: (id) => modified.get(id),
       clientAddress: clientIp,
       allowCreate,
     });
@@ -187,12 +212,44 @@ export async function startDocServer({
     verifyClient: ({ origin }: { origin: string }) => !origin || allowedOrigins.includes(origin),
   });
 
-  function flush(name: string, room: Room) {
+  /** When each room's snapshot was last written: read from disk once per room, then kept up to date by `flush`. */
+  const modified = cachedModifiedAt((room) => store.modifiedAt(room));
+  let closing = false;
+
+  /**
+   * Writes the room's snapshot if it changed. A failed write (disk full, read-only directory) is logged, the room
+   * stays dirty and the write is tried again later with a growing delay; a room that cannot be saved is never
+   * dropped, so nothing in it is lost while the disk recovers. Returns whether the room is safely on disk.
+   */
+  function flush(name: string, room: Room): boolean {
     clearTimeout(room.saveTimer);
     room.saveTimer = undefined;
-    if (!room.dirty) return;
+    if (!room.dirty) return true;
+    try {
+      store.save(name, Y.encodeStateAsUpdate(room.doc));
+    } catch (error) {
+      room.retryMs = Math.min(SAVE_RETRY_MAX_MS, room.retryMs ? room.retryMs * 2 : SAVE_RETRY_MS);
+      console.error(`[doc] could not save room "${name}"${closing ? "" : `, retrying in ${room.retryMs} ms`}:`, error);
+      if (closing) return false;
+      room.saveTimer = setTimeout(() => {
+        if (flush(name, room) && room.conns.size === 0) dispose(name, room);
+      }, room.retryMs);
+      room.saveTimer.unref();
+      return false;
+    }
     room.dirty = false;
-    store.save(name, Y.encodeStateAsUpdate(room.doc));
+    room.retryMs = 0;
+    modified.touch(name);
+    return true;
+  }
+
+  /** Forgets a room nobody is in. Only called once its snapshot is safely written. */
+  function dispose(name: string, room: Room) {
+    clearTimeout(room.saveTimer);
+    clearInterval(room.sweeper);
+    room.awareness.destroy();
+    room.doc.destroy();
+    rooms.delete(name);
   }
 
   function getRoom(name: string): Room {
@@ -212,6 +269,7 @@ export async function startDocServer({
       dirty: false,
       sizeBound: persisted?.length ?? 0,
       sizeExact: false,
+      retryMs: 0,
     };
 
     doc.on("update", (update: Uint8Array) => {
@@ -220,6 +278,7 @@ export async function startDocServer({
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
       broadcast(room, encoding.toUint8Array(encoder));
+      if (room.retryMs) return; // a failed save is already scheduled to try again; do not hammer the disk
       clearTimeout(room.saveTimer);
       room.saveTimer = setTimeout(() => flush(name, room), SAVE_DEBOUNCE_MS);
     });
@@ -392,8 +451,18 @@ export async function startDocServer({
     return normalizeAddress(last) ?? socketIp; // not an IP address: ignore the header, use the socket's
   };
 
+  /**
+   * Sends unless the connection already has more than `maxBufferedBytes` queued: a client that stops reading is
+   * closed with 1013 instead of making the server hold every later message for it.
+   */
+  function send(ws: WebSocket, message: Uint8Array) {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > limits.maxBufferedBytes) return ws.close(1013, "too slow");
+    ws.send(message);
+  }
+
   function broadcast(room: Room, message: Uint8Array) {
-    for (const conn of room.conns.keys()) if (conn.readyState === WebSocket.OPEN) conn.send(message);
+    for (const conn of room.conns.keys()) send(conn, message);
   }
 
   wss.on("connection", (ws, req) => {
@@ -418,13 +487,22 @@ export async function startDocServer({
       return ws.close(1013, "too many connections");
     }
 
-    const room = getRoom(name);
+    let room: Room;
+    try {
+      room = getRoom(name);
+    } catch (error) {
+      // An unreadable or corrupt snapshot. Refuse the room rather than start it empty: an empty room's first save
+      // would overwrite the file, and what is in it may still be recoverable by hand.
+      console.error(`[doc] could not load room "${name}"; refusing connections to it:`, error);
+      return ws.close(1011, "room unavailable");
+    }
     ips.set(ws, ip);
     ipTotals.set(ip, (ipTotals.get(ip) ?? 0) + 1);
     room.conns.set(ws, new Set());
     const introduced = new Set<number>(); // every id this connection has ever introduced, even after removal
     // A socket that connects and then says nothing still holds a slot; honest clients send a sync message at once.
     const handshake = setTimeout(() => ws.close(1008, "no sync handshake"), limits.handshakeTimeoutMs);
+    let syncRequests = 0;
 
     ws.on("message", (raw: Buffer) => {
       try {
@@ -435,6 +513,9 @@ export async function startDocServer({
           encoding.writeVarUint(encoder, MESSAGE_SYNC);
           clearTimeout(handshake);
           const incoming = incomingUpdate(decoder);
+          if (incoming === null && ++syncRequests > limits.maxSyncRequestsPerConn) {
+            return ws.close(1008, "too many sync requests");
+          }
           // The struct cap exempts only the empty update, so a room at the cap stays joinable and readable (a joining
           // client's step 2 is empty) but is read-only: inserts and deletes alike are refused, as at the byte cap.
           // It is checked before applying, so one frame can overshoot it by that frame's structs; the byte cap and
@@ -445,12 +526,17 @@ export async function startDocServer({
           ) {
             return ws.close(1009, "document too large");
           }
-          syncProtocol.readSyncMessage(decoder, encoder, room.doc, ws);
-          if (incoming !== null) {
-            room.sizeBound += incoming.length;
-            room.sizeExact = false;
+          try {
+            syncProtocol.readSyncMessage(decoder, encoder, room.doc, ws);
+          } finally {
+            // Counted even when reading fails: part of the update may already be in the document. (y-protocols logs
+            // and swallows errors from applying an update, so this is a second line of defence.)
+            if (incoming !== null) {
+              room.sizeBound += incoming.length;
+              room.sizeExact = false;
+            }
           }
-          if (encoding.length(encoder) > 1) ws.send(encoding.toUint8Array(encoder));
+          if (encoding.length(encoder) > 1) send(ws, encoding.toUint8Array(encoder));
         } else if (type === MESSAGE_AWARENESS) {
           const update = decoding.readVarUint8Array(decoder);
           const accepted = acceptAwareness(room, ws, introduced, update);
@@ -475,27 +561,22 @@ export async function startDocServer({
       const owned = room.conns.get(ws) ?? new Set<number>();
       room.conns.delete(ws);
       awarenessProtocol.removeAwarenessStates(room.awareness, [...owned], null);
-      if (room.conns.size === 0) {
-        flush(name, room);
-        clearInterval(room.sweeper);
-        room.awareness.destroy();
-        room.doc.destroy();
-        rooms.delete(name);
-      }
+      // A room whose save failed stays in memory and is dropped by the retry once its snapshot is written.
+      if (room.conns.size === 0 && flush(name, room)) dispose(name, room);
     });
 
     // Offer our state (sync step 1) and the current cursors; the client answers with what we lack.
     const hello = encoding.createEncoder();
     encoding.writeVarUint(hello, MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(hello, room.doc);
-    ws.send(encoding.toUint8Array(hello));
+    send(ws, encoding.toUint8Array(hello));
 
     const states = room.awareness.getStates();
     if (states.size > 0) {
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MESSAGE_AWARENESS);
       encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(room.awareness, [...states.keys()]));
-      ws.send(encoding.toUint8Array(encoder));
+      send(ws, encoding.toUint8Array(encoder));
     }
   });
 
@@ -515,6 +596,7 @@ export async function startDocServer({
     },
     close: () =>
       new Promise<void>((resolve) => {
+        closing = true; // a save that fails now is logged, not retried
         for (const [name, room] of rooms) flush(name, room); // a debounced save must not be lost on shutdown
         for (const client of wss.clients) client.terminate();
         wss.close(() => httpServer.close(() => resolve()));

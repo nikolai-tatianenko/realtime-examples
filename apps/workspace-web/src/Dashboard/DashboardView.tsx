@@ -19,6 +19,8 @@ export interface DashboardViewProps {
   /** Why the last create failed, or `null`. */
   createError: string | null;
   onNameChange(name: string): void;
+  /** Replaces the field with a new suggested name. */
+  onSuggest(): void;
   onCreate(): void;
   onRetry(): void;
 }
@@ -36,7 +38,7 @@ export function relativeTime(iso: string, now: number): string {
 
 /** The workspace list, the create form and the error and empty states. Holds no state of its own. */
 export function DashboardView(props: DashboardViewProps) {
-  const { rooms, error, loaded, now, name, creating, createError, onNameChange, onCreate, onRetry } = props;
+  const { rooms, error, loaded, now, name, creating, createError, onNameChange, onSuggest, onCreate, onRetry } = props;
   const blank = name.trim() === "";
 
   function submit(event: FormEvent) {
@@ -65,6 +67,9 @@ export function DashboardView(props: DashboardViewProps) {
             onChange={(e) => onNameChange(e.target.value)}
             data-test-id="workspace-name"
           />
+          <button type="button" className="ghost" onClick={onSuggest} data-test-id="workspace-suggest">
+            {copy.suggestName}
+          </button>
           <button type="submit" disabled={blank || creating} data-test-id="workspace-create">
             {creating ? copy.creating : copy.createButton}
           </button>

@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { docPeerSchema } from "@realtime/protocol";
 import { Awareness } from "y-protocols/awareness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -111,6 +112,28 @@ describe("Workspace", () => {
     expect(providers).toHaveLength(1);
     expect(providers[0]).toMatchObject({ room: "team-plan", url: "ws://127.0.0.1:8090" });
     expect((screen.getByTestId("workspace-username") as HTMLInputElement).value).toMatch(/^Guest \d+$/);
+  });
+
+  it("never publishes an empty name: clearing the field keeps the last valid one until a new one is typed", async () => {
+    await openKnown();
+    const awareness = providers[0]!.awareness;
+    const field = screen.getByTestId("workspace-username");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Ann");
+    await waitFor(() => expect(awareness.getLocalState()?.user?.name).toBe("Ann"));
+
+    await userEvent.clear(field);
+    await userEvent.type(field, "  ");
+
+    expect(field).toHaveValue("  "); // the field shows what was typed
+    await new Promise((r) => setTimeout(r, 50));
+    const user = awareness.getLocalState()?.user;
+    expect(docPeerSchema.safeParse(user).success).toBe(true); // the server would close the socket otherwise
+    expect(user?.name).toBe("Ann");
+
+    await userEvent.clear(field);
+    await userEvent.type(field, "Bo");
+    await waitFor(() => expect(awareness.getLocalState()?.user?.name).toBe("Bo"));
   });
 
   it("explains that changes are kept while offline, and clears it on reconnect", async () => {

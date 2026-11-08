@@ -42,6 +42,17 @@ export interface RemotePointer {
   color: string;
   x: number;
   y: number;
+  /** The tool they have picked, or `null` when they have not published one. */
+  tool: Tool | null;
+}
+
+/** A shape another person has selected, already validated. */
+export interface PeerSelection {
+  /** The awareness client id, for React keys. */
+  clientId: number;
+  shapeId: string;
+  name: string;
+  color: string;
 }
 
 /** Pointer handlers in board coordinates; the view converts from client pixels. */
@@ -91,6 +102,7 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   const [draftStroke, setDraftStroke] = useState<number[] | null>(null);
   const [draftShape, setDraftShape] = useState<DraftShape | null>(null);
   const [pointers, setPointers] = useState<RemotePointer[]>([]);
+  const [peerSelections, setPeerSelections] = useState<PeerSelection[]>([]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -136,13 +148,17 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   useEffect(() => {
     const read = () => {
       const next: RemotePointer[] = [];
+      const selections: PeerSelection[] = [];
       for (const [id, state] of awareness.getStates()) {
         if (id === awareness.clientID) continue;
         const parsed = awarenessStateSchema.safeParse(state);
-        if (!parsed.success || !parsed.data.user || !parsed.data.pointer) continue;
-        next.push({ id, ...parsed.data.user, ...parsed.data.pointer });
+        if (!parsed.success || !parsed.data.user) continue;
+        const { user, pointer, selected, tool } = parsed.data;
+        if (pointer) next.push({ id, ...user, ...pointer, tool: tool ?? null });
+        if (selected) selections.push({ clientId: id, shapeId: selected, ...user });
       }
       setPointers(next);
+      setPeerSelections((prev) => (JSON.stringify(prev) === JSON.stringify(selections) ? prev : selections));
     };
     read();
     awareness.on("change", read);
@@ -272,12 +288,15 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     [endGesture, select],
   );
 
+  /** Where the pointer was when the running gesture last wrote. */
+  const lastGesturePoint = useRef<Point | null>(null);
   const startGesture = (next: Gesture) => {
     if (!beginDrag(next.id)) return;
     board.undo.stopCapturing(); // one gesture is one undo step...
     savedCaptureTimeout.current = board.undo.captureTimeout;
     board.undo.captureTimeout = Infinity; // ...even when the pointer rests for more than the capture window
     gesture.current = next;
+    lastGesturePoint.current = null;
     touch(next.id);
     if (next.kind === "move") moveStarted(next.id);
   };
@@ -324,6 +343,12 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     }
     const g = gesture.current;
     if (g) {
+      // A pointer that has not moved since the last write (a release, or a move the browser sends when the page
+      // changes under a still cursor) writes nothing: re-sending this user's position would overwrite a move someone
+      // else made meanwhile.
+      const last = lastGesturePoint.current;
+      if (last && last.x === p.x && last.y === p.y) return;
+      lastGesturePoint.current = p;
       const full =
         g.kind === "move"
           ? moveShapePatch(g.orig, p.x - g.start.x, p.y - g.start.y)
@@ -455,6 +480,7 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     draftStroke,
     draftShape,
     pointers,
+    peerSelections,
     editingNoteId,
     /**
      * Writes the text of a note through the model (a minimal edit, so concurrent typing merges). `base` is the text

@@ -31,6 +31,7 @@ const base: BoardViewProps = {
   draftStroke: null,
   draftShape: null,
   pointers: [],
+  peerSelections: [],
   editingNoteId: null,
   handlers: {
     onPointerDown: noop,
@@ -76,9 +77,45 @@ describe("BoardView", () => {
   });
 
   it("gives the surface a name and shows remote pointers with the person's name", () => {
-    render(<BoardView {...base} pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20 }]} />);
+    render(<BoardView {...base} pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: null }]} />);
     expect(screen.getByTestId("board-surface")).toHaveAccessibleName("Whiteboard");
     expect(screen.getByTestId("pointer-2")).toHaveTextContent("Grace");
+  });
+
+  it("labels a remote pointer with the person's current tool", () => {
+    render(<BoardView {...base} pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: "pen" }]} />);
+    expect(screen.getByTestId("pointer-2")).toHaveTextContent("Grace · Pen");
+  });
+
+  it("outlines a shape someone else has selected in their colour, with their name, and skips shapes that are gone", () => {
+    render(
+      <BoardView
+        {...base}
+        shapes={[s({ id: "r" })]}
+        peerSelections={[
+          { clientId: 2, shapeId: "r", name: "Grace", color: "#dc2626" },
+          { clientId: 3, shapeId: "gone", name: "Ben", color: "#4277ee" },
+        ]}
+      />,
+    );
+    const outlines = screen.getAllByTestId("peer-selection");
+    expect(outlines).toHaveLength(1);
+    expect(outlines[0]).toHaveTextContent("Grace");
+    // An old palette colour is drawn in its readable replacement, as shapes are.
+    expect(outlines[0]!.querySelector(".peer-selection-line")).toHaveAttribute("stroke", "#e14545");
+  });
+
+  it("shows a drag lock instead of a selection outline when the same person is dragging the shape", () => {
+    render(
+      <BoardView
+        {...base}
+        shapes={[s({ id: "r" })]}
+        locks={{ r: { name: "Grace" } }}
+        peerSelections={[{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }]}
+      />,
+    );
+    expect(screen.getByTestId("lock-outline")).toBeInTheDocument();
+    expect(screen.queryByTestId("peer-selection")).toBeNull();
   });
 
   it("does not hide the note editor or pointer names behind an image role, and still names the board", () => {
@@ -88,7 +125,7 @@ describe("BoardView", () => {
         {...base}
         shapes={[note]}
         editingNoteId="n"
-        pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20 }]}
+        pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: null }]}
       />,
     );
     const surface = screen.getByTestId("board-surface");
@@ -285,7 +322,7 @@ describe("selection UI", () => {
     const bar = screen.getByRole("toolbar", { name: "Shape actions" });
     expect(within(bar).getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "false");
     await userEvent.click(within(bar).getByRole("button", { name: "Blue" }));
-    expect(actions.setColor).toHaveBeenCalledWith("#2563eb");
+    expect(actions.setColor).toHaveBeenCalledWith("#4277ee");
     await userEvent.click(screen.getByTestId("bring-to-front"));
     expect(actions.bringToFront).toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("delete-shape"));
@@ -294,7 +331,13 @@ describe("selection UI", () => {
   });
 
   it("marks the current color as pressed", () => {
+    render(<BoardView {...base} shapes={[s({ id: "r", color: "#e14545" })]} selectedId="r" />);
+    expect(screen.getByRole("button", { name: "Red" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("draws a shape stored in an old palette colour in its readable replacement, and presses that swatch", () => {
     render(<BoardView {...base} shapes={[s({ id: "r", color: "#dc2626" })]} selectedId="r" />);
+    expect(screen.getByTestId("shape-r")).toHaveAttribute("stroke", "#e14545");
     expect(screen.getByRole("button", { name: "Red" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -308,7 +351,7 @@ describe("selection UI", () => {
     await userEvent.tab();
     expect(screen.getByTestId("board-surface")).toHaveFocus(); // the shape actions sit below the board
     await userEvent.tab();
-    expect(screen.getByRole("button", { name: "Ink" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Slate" })).toHaveFocus();
     for (let i = 0; i < 8; i++) await userEvent.tab();
     expect(screen.getByTestId("bring-to-front")).toHaveFocus();
   });

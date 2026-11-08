@@ -187,7 +187,8 @@ describe("concurrent edits", () => {
 
   it("overlapping stale edits of every shape never throw and converge", () => {
     let seed = 7;
-    const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+    // A 31-bit LCG; Math.imul keeps the product exact (a plain multiply passes 2 ** 53 and loses the low bits).
+    const rand = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff), seed % n);
     const edit = (t: string) => {
       const at = rand(t.length + 1);
       return t.slice(0, at) + "xyz".slice(0, rand(4)) + t.slice(Math.min(t.length, at + rand(4)));
@@ -196,6 +197,36 @@ describe("concurrent edits", () => {
       const shown = "abcdefgh".slice(0, rand(9));
       expect(() => staleEdit(shown, edit(shown), edit(shown))).not.toThrow();
     }
+  });
+
+  it("disjoint stale edits of every shape keep both changes exactly", () => {
+    let seed = 11;
+    // The same 31-bit LCG, read from its high bits: its low bits alternate, which would always put the remote edit on
+    // one side.
+    const rand = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff), (seed >>> 16) % n);
+    // Distinct lowercase letters, uppercase inserts: every change has exactly one reading as a single splice.
+    type Splice = { at: number; removed: number; inserted: string };
+    const splice = (t: string, s: Splice) => t.slice(0, s.at) + s.inserted + t.slice(s.at + s.removed);
+    const shown = "abcdefghijkl";
+    let checked = 0;
+    for (let i = 0; i < 300; i++) {
+      const first: Splice = { at: rand(6), removed: rand(3), inserted: "XYZ".slice(0, rand(4)) };
+      const gap = first.at + first.removed + 1 + rand(3); // at least one untouched character in between
+      const second: Splice = {
+        at: gap,
+        removed: rand(Math.max(1, shown.length - gap)),
+        inserted: "UVW".slice(0, rand(4)),
+      };
+      if (second.at > shown.length || (!first.removed && !first.inserted) || (!second.removed && !second.inserted)) {
+        continue;
+      }
+      // Half the time the remote edit comes first in the text, so the local one has to be shifted past it.
+      const [remote, local] = rand(2) ? [first, second] : [second, first];
+      const both = splice(splice(shown, second), first); // the later one first, so `first.at` stays valid
+      expect(staleEdit(shown, splice(shown, remote), splice(shown, local)), `${i}`).toBe(both);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(100);
   });
 
   it.each([

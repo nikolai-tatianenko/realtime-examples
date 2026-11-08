@@ -13,8 +13,10 @@ export interface WorkspaceViewProps {
   editor: Editor | null;
   board: Board | null;
   session: DocSession | null;
-  /** The local user, or `null` until it has been chosen after mount. */
+  /** The local user as published to others, or `null` until it has been chosen after mount. */
   me: DocPeer | null;
+  /** What the name field shows; may be empty or blank while the user types, unlike `me.name`. */
+  nickname: string;
   /** Other people in the workspace (not you). */
   peers: DocPeer[];
   status: DocStatus;
@@ -31,7 +33,7 @@ const STATUS_TEXT: Record<DocStatus, string> = {
 
 /** The workspace page: header, the document on the left and the whiteboard on the right. Holds no state. */
 export function WorkspaceView(props: WorkspaceViewProps) {
-  const { name, editor, board, session, me, peers, status, full, onNicknameChange } = props;
+  const { name, editor, board, session, me, nickname, peers, status, full, onNicknameChange } = props;
   return (
     <main className="ws">
       <header className="ws-header">
@@ -55,7 +57,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
           <input
             data-test-id="workspace-username"
             maxLength={32}
-            value={me?.name ?? ""}
+            value={nickname}
             disabled={!me}
             onChange={(e) => onNicknameChange(e.target.value)}
           />

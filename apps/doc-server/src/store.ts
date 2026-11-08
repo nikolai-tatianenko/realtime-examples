@@ -24,3 +24,20 @@ export function createStore(dir: string) {
     },
   };
 }
+
+/**
+ * Snapshot times kept in memory, so listing workspaces does not stat every file on every request. Each room is
+ * read from disk at most once; after that the server records its own writes with `touch`.
+ */
+export function cachedModifiedAt(read: (room: string) => Date | null) {
+  const times = new Map<string, Date | null>();
+  return {
+    get(room: string): Date | null {
+      if (!times.has(room)) times.set(room, read(room));
+      return times.get(room) ?? null;
+    },
+    touch(room: string, at = new Date()): void {
+      times.set(room, at);
+    },
+  };
+}

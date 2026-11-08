@@ -56,6 +56,57 @@ export const LAB_DEMOS: LabDemo[] = [
     ],
   },
   {
+    id: "workspace",
+    title: "Workspace with a whiteboard",
+    // The dashboard: every window picks its own guest name, and a workspace is opened from the list.
+    url: urlOf("workspace"),
+    hasRooms: false,
+    scenarios: [
+      {
+        title: "Open one workspace everywhere",
+        steps: "Create a workspace in one window, then open it from the list in every window.",
+        expect: "Each window shows the others in the people list, and the dashboard counts them online.",
+      },
+      {
+        title: "Move and recolour one shape",
+        steps: "Draw a rectangle. Drag it in one window while the other window gives it a new colour.",
+        expect: "Both windows end with the shape in its new place and in its new colour. Neither change is lost.",
+      },
+      {
+        title: "Drag the same shape",
+        steps: "Start dragging a shape in one window and hold it, then try to drag it in the other.",
+        expect:
+          "The other window shows a dashed outline with the mover's name and the shape does not move there. After release, both windows show the same position.",
+      },
+      {
+        title: "Delete while someone edits",
+        steps: "Select a shape in one window, then delete it in the other.",
+        expect:
+          "The first window says someone deleted a shape you were editing and offers Restore. Restore brings it back in both windows.",
+      },
+      {
+        title: "Type in the same note",
+        steps: "Add a note, then type into it from both windows at the same time.",
+        expect: "Every character from both people ends up in the note, in the same order in both windows.",
+      },
+      {
+        title: "Draw at the same time",
+        steps: "Draw pen strokes in both windows at once.",
+        expect: "Every stroke appears in both windows. Strokes never conflict.",
+      },
+      {
+        title: "Bring to front",
+        steps: "Overlap two shapes and choose Bring to front on a different one in each window.",
+        expect: "Both windows stack the shapes in the same order.",
+      },
+      {
+        title: "Undo only your own work",
+        steps: "Draw a shape in each window, then choose Undo in one of them.",
+        expect: "Only that window's last shape goes away; the other person's shape stays.",
+      },
+    ],
+  },
+  {
     id: "table",
     title: "Collaborative table",
     url: urlOf("table"),

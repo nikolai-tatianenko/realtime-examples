@@ -240,7 +240,28 @@ describe("useBoard awareness", () => {
       remote(5, { user: { name: "Extra", color: "#000000" }, pointer: { x: 1, y: 1 }, admin: true });
       remote(6, { user: { name: "Idle", color: "#000000" }, pointer: null });
     });
-    expect(result.current.pointers).toEqual([{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20 }]);
+    expect(result.current.pointers).toEqual([{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: null }]);
+  });
+
+  it("carries each person's current tool with their pointer, and ignores an invalid one", () => {
+    const { result } = setup();
+    act(() => {
+      remote(2, { user: { name: "Grace", color: "#0044aa" }, pointer: { x: 10, y: 20 }, tool: "pen" });
+      remote(3, { user: { name: "Evil", color: "#000000" }, pointer: { x: 1, y: 1 }, tool: "<script>" });
+    });
+    expect(result.current.pointers).toEqual([{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: "pen" }]);
+  });
+
+  it("lists the shapes other people have selected, from validated states only, never your own", () => {
+    const { result } = setup();
+    act(() => {
+      remote(2, { user: { name: "Grace", color: "#0044aa" }, selected: "s1" });
+      remote(3, { user: { name: "Evil", color: "red" }, selected: "s2" });
+      remote(4, { user: { name: "Idle", color: "#000000" }, selected: null });
+      remote(5, { selected: "s3" }); // no identity to show
+      awareness.setLocalStateField("selected", "mine");
+    });
+    expect(result.current.peerSelections).toEqual([{ clientId: 2, shapeId: "s1", name: "Grace", color: "#0044aa" }]);
   });
 });
 
@@ -511,6 +532,29 @@ describe("useBoard selection and moving", () => {
     expect(localState().dragging).toBeUndefined();
     expect(result.current.selectedId).toBe(id);
     expect(board.undo.captureTimeout).toBe(500);
+  });
+
+  it("does not write again on release when the pointer has not moved since its last write, so a later remote move stands", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 250, y: 150 }));
+    act(() => void vi.advanceTimersByTime(100)); // my last position is written
+    expect(shapeOf(id).x).toBe(200);
+    // a peer moves the shape while I hold still
+    act(() => void board.doc.transact(() => (board.shapes.get(id) as Y.Map<unknown>).set("x", 400), "remote"));
+    act(() => result.current.handlers.onPointerUp({ x: 250, y: 150 }));
+    act(() => void vi.advanceTimersByTime(100));
+    expect(shapeOf(id).x).toBe(400);
+  });
+
+  it("still writes the release point when the pointer moved on the way up", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => result.current.handlers.onPointerMove({ x: 250, y: 150 }));
+    act(() => result.current.handlers.onPointerUp({ x: 260, y: 150 }));
+    expect(shapeOf(id).x).toBe(210);
   });
 
   it("starts the drag only after 3 board units of movement", () => {

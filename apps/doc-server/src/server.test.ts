@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import * as encoding from "lib0/encoding";
 import WebSocket from "ws";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
-import { normalizeAddress, startDocServer, type DocServerLimits } from "./server";
+import { DEFAULT_ALLOWED_ORIGINS, normalizeAddress, startDocServer, type DocServerLimits } from "./server";
 
 const ORIGIN = "http://app.test";
 const servers: Array<{ close: () => Promise<void> }> = [];
@@ -696,5 +696,134 @@ describe("normalizeAddress", () => {
 
   it("keeps different /64s apart", () => {
     expect(normalizeAddress("2001:db8:1:2::1")).not.toBe(normalizeAddress("2001:db8:1:3::1"));
+  });
+});
+
+describe("doc server under load and failure", () => {
+  const syncFrame = (sub: number, payload: Uint8Array) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, sub);
+    encoding.writeVarUint8Array(encoder, payload);
+    return Buffer.from(encoding.toUint8Array(encoder));
+  };
+  /** Sync step 1 with an empty state vector: "send me everything". */
+  const step1 = () => syncFrame(0, Y.encodeStateVector(new Y.Doc()));
+  const textUpdate = (text: string) => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, text);
+    return Y.encodeStateAsUpdate(doc);
+  };
+  const rawSocket = async (port: number, room = "lobby") => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/${room}`, { origin: ORIGIN });
+    sockets2.push(ws);
+    ws.on("error", () => {});
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+    return ws;
+  };
+  const closeCode = (ws: WebSocket) => new Promise<number>((resolve) => ws.once("close", resolve));
+
+  it("answers only a couple of full-state requests per connection, then closes it, and keeps serving others", async () => {
+    const { server } = await boot();
+    const writer = client(server.port);
+    await synced(writer.provider);
+    writer.text.insert(0, "x".repeat(200_000));
+    await new Promise((r) => setTimeout(r, 100));
+
+    const ws = await rawSocket(server.port);
+    let replies = 0;
+    ws.on("message", () => replies++);
+    const closed = closeCode(ws);
+    for (let i = 0; i < 10; i++) ws.send(step1());
+
+    expect(await closed).toBe(1008);
+    expect(replies).toBeLessThan(6); // the hello, the awareness and at most two answers; not ten full documents
+    const late = client(server.port);
+    await synced(late.provider);
+    expect(late.text.length).toBe(200_000);
+  });
+
+  it("closes a connection that does not read with 1013 once its send buffer passes the cap, and keeps serving others", async () => {
+    const { server } = await boot(undefined, 0, { maxBufferedBytes: 256 * 1024, maxDocBytes: 64 * 1024 * 1024 });
+    const slow = await rawSocket(server.port);
+    slow.send(step1());
+    await new Promise((r) => setTimeout(r, 100));
+    (slow as unknown as { _socket: { pause(): void; resume(): void } })._socket.pause();
+
+    const writer = await rawSocket(server.port);
+    for (let i = 0; i < 30; i++)
+      writer.send(syncFrame(2, textUpdate(String.fromCharCode(97 + (i % 26)).repeat(200_000))));
+    const watcher = client(server.port);
+    await synced(watcher.provider);
+    await expect.poll(() => watcher.text.length, { timeout: 10_000 }).toBe(30 * 200_000);
+
+    const closed = closeCode(slow);
+    (slow as unknown as { _socket: { resume(): void } })._socket.resume();
+    expect(await closed).toBe(1013);
+  }, 20_000);
+
+  it("keeps running and serving other rooms when a snapshot cannot be written, and saves once it can", async () => {
+    const { server, dir } = await boot();
+    const writer = client(server.port, "notes");
+    await synced(writer.provider);
+    await chmod(dir, 0o500); // read-only: the debounced save and the save on the last close both fail
+    try {
+      writer.text.insert(0, "kept in memory");
+      await new Promise((r) => setTimeout(r, 500));
+      writer.provider.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+
+      const other = client(server.port, "other");
+      await synced(other.provider);
+      const again = client(server.port, "notes");
+      await synced(again.provider);
+      expect(again.text.toString()).toBe("kept in memory"); // the unsaved room was not dropped
+      again.provider.destroy();
+    } finally {
+      await chmod(dir, 0o700);
+    }
+    // The retry writes the snapshot once the directory is writable again.
+    const { existsSync } = await import("node:fs");
+    await expect.poll(() => existsSync(join(dir, "notes.bin")), { timeout: 5_000 }).toBe(true);
+  });
+
+  it("refuses a room whose snapshot is corrupt with 1011, does not overwrite it, and keeps serving other rooms", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "doc-"));
+    const garbage = Buffer.from("this is not a yjs update");
+    await writeFile(join(dir, "broken.bin"), garbage);
+    const { server } = await boot(dir);
+
+    const ws = await rawSocket(server.port, "broken");
+    expect(await closeCode(ws)).toBe(1011);
+    const other = client(server.port, "other");
+    await synced(other.provider);
+    await server.close();
+    servers.splice(servers.indexOf(server), 1);
+    const { readFile } = await import("node:fs/promises");
+    expect(await readFile(join(dir, "broken.bin"))).toEqual(garbage);
+  });
+
+  it("counts an update that failed half way against the size cap, since part of it is already in the document", async () => {
+    const { server } = await boot(undefined, 0, { maxDocBytes: 2500 });
+    const watcher = client(server.port);
+    await synced(watcher.provider);
+    // Valid structs followed by a delete set that claims five clients and stops: Yjs integrates the text, then throws.
+    const valid = textUpdate("A".repeat(1500));
+    const broken = new Uint8Array([...valid.slice(0, -1), 5]);
+    const first = await rawSocket(server.port);
+    first.send(syncFrame(2, broken)); // y-protocols logs and swallows the error, so the connection stays open
+    await expect.poll(() => watcher.text.length).toBe(1500);
+
+    const second = await rawSocket(server.port);
+    second.send(syncFrame(2, textUpdate("B".repeat(1500))));
+    expect(await closeCode(second)).toBe(1009);
+    expect(watcher.text.toString()).not.toContain("B");
+  });
+
+  it("allows the development clients from localhost and from 127.0.0.1 by default", () => {
+    for (const port of [5174, 3100]) {
+      expect(DEFAULT_ALLOWED_ORIGINS).toContain(`http://localhost:${port}`);
+      expect(DEFAULT_ALLOWED_ORIGINS).toContain(`http://127.0.0.1:${port}`);
+    }
   });
 });

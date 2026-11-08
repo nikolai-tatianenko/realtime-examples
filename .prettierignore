@@ -2,3 +2,4 @@ pnpm-lock.yaml
 .next
 .next-e2e
 dist
+.superpowers

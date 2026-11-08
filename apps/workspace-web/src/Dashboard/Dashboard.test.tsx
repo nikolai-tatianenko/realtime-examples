@@ -15,7 +15,7 @@ describe("Dashboard", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("creates 'Team Plan' on the server and lists it, then clears the field", async () => {
+  it("creates 'Team Plan' on the server and lists it, then suggests a fresh name", async () => {
     fetchMock.mockResolvedValueOnce(json({ rooms: [] }));
     render(<Dashboard />);
     await screen.findByTestId("workspace-empty");
@@ -23,14 +23,32 @@ describe("Dashboard", () => {
       json({ id: "team-plan", name: "Team Plan", online: 0, updatedAt: new Date().toISOString() }, 201),
     );
 
-    await userEvent.type(screen.getByLabelText("New workspace name"), "Team Plan");
+    const field = screen.getByLabelText("New workspace name");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Team Plan");
     await userEvent.click(screen.getByTestId("workspace-create"));
 
     const row = await screen.findByTestId("workspace-row");
     expect(row).toHaveTextContent("Team Plan");
     expect(screen.getByRole("link", { name: /Team Plan/ })).toHaveAttribute("href", "/w/team-plan");
     expect(JSON.parse(fetchMock.mock.calls.at(-1)![1].body)).toEqual({ name: "Team Plan" });
-    expect(screen.getByLabelText("New workspace name")).toHaveValue("");
+    const next = (screen.getByLabelText("New workspace name") as HTMLInputElement).value;
+    expect(next).toMatch(/^\w+ \w+$/);
+    expect(next).not.toBe("Team Plan");
+  });
+
+  it("starts with a suggested name and the Suggest button replaces it", async () => {
+    fetchMock.mockResolvedValueOnce(json({ rooms: [] }));
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    render(<Dashboard />);
+    await screen.findByTestId("workspace-empty");
+    expect(screen.getByLabelText("New workspace name")).toHaveValue("Bright Falcon");
+    expect(screen.getByTestId("workspace-create")).toBeEnabled();
+
+    random.mockReturnValue(0.9999);
+    await userEvent.click(screen.getByTestId("workspace-suggest"));
+    expect(screen.getByLabelText("New workspace name")).toHaveValue("Sunny Willow");
+    random.mockRestore();
   });
 
   it("shows the server's reason when creating is refused and keeps the typed name", async () => {
@@ -39,7 +57,9 @@ describe("Dashboard", () => {
     await screen.findByTestId("workspace-empty");
     fetchMock.mockResolvedValue(json({ error: "Too many workspaces." }, 507));
 
-    await userEvent.type(screen.getByLabelText("New workspace name"), "Plan");
+    const field = screen.getByLabelText("New workspace name");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Plan");
     await userEvent.click(screen.getByTestId("workspace-create"));
 
     expect(await screen.findByTestId("workspace-create-error")).toHaveTextContent("Too many workspaces.");

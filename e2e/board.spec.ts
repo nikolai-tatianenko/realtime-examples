@@ -16,6 +16,25 @@ test("a stroke drawn by one user appears for the other", async ({ browser }) => 
   expect(await stroke(bob.page).getAttribute("stroke")).toBe(await stroke(alice.page).getAttribute("stroke"));
 });
 
+test("presence shows the other person's pointer with their tool, and the shape they have selected", async ({
+  browser,
+}) => {
+  const workspace = await createWorkspace("Presence");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+  const id = await drawShape(alice.page, "rect", { x: 300, y: 300 }, { x: 600, y: 500 });
+  await expect(bob.page.getByTestId(`shape-${id}`)).toBeVisible();
+
+  await selectAt(bob.page, { x: 450, y: 400 });
+  await expect(alice.page.getByTestId("peer-selection")).toContainText("Bob");
+
+  await pickTool(bob.page, "pen");
+  await bob.page.mouse.move(100, 100); // any move publishes the pointer
+  await drag(bob.page, { x: 900, y: 300 }, { x: 950, y: 320 }, { release: false });
+  await expect(alice.page.locator('[data-test-id^="pointer-"]')).toContainText("Bob · Pen");
+  await bob.page.mouse.up();
+});
+
 test("a rectangle, ellipse, arrow and note can be created and edited", async ({ browser }) => {
   const workspace = await createWorkspace("All shapes");
   const alice = await openUser(browser, "Alice", workspace.id);
@@ -34,8 +53,8 @@ test("a rectangle, ellipse, arrow and note can be created and edited", async ({ 
 
   // Edit each one from the other window: recolour, move by drag, nudge by keyboard, and retype the note.
   await selectAt(bob.page, { x: 200, y: 160 });
-  await bob.page.getByTestId("color-16a34a").click();
-  await expect(alice.page.getByTestId(`shape-${rect}`)).toHaveAttribute("stroke", "#16a34a");
+  await bob.page.getByTestId("color-149142").click();
+  await expect(alice.page.getByTestId(`shape-${rect}`)).toHaveAttribute("stroke", "#149142");
 
   const ellipseBefore = (await readShape(bob.page, ellipse))!;
   await pickTool(bob.page, "select");
