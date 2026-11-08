@@ -6,7 +6,8 @@ import { BOARD_HEIGHT, BOARD_WIDTH, clientToBoard, normalizeRect, type HandleId 
 import { Handles } from "./Handles";
 import { ShapeView } from "./ShapeView";
 import { Toolbar } from "./Toolbar";
-import type { BoardHandlers, DraftShape, RemotePointer } from "./useBoard";
+import { displayColor } from "../palette";
+import type { BoardHandlers, DraftShape, PeerSelection, RemotePointer } from "./useBoard";
 import type { Locks } from "./useSelection";
 
 /** Props for {@link BoardView}: plain data and callbacks only. */
@@ -21,6 +22,8 @@ export interface BoardViewProps {
   /** The rectangle, ellipse or arrow being dragged out, or `null`. */
   draftShape: DraftShape | null;
   pointers: RemotePointer[];
+  /** Shapes other people have selected: a light outline in their colour, with their name. */
+  peerSelections: PeerSelection[];
   /** The note whose text field is open, or `null`. */
   editingNoteId: string | null;
   /** The selected shape's id, or `null`. */
@@ -39,6 +42,15 @@ export interface BoardViewProps {
 }
 
 const NOTE_MAX = 2000;
+
+const TOOL_NAMES: Record<Tool, string> = {
+  select: copy.toolSelect,
+  pen: copy.toolPen,
+  rect: copy.toolRect,
+  ellipse: copy.toolEllipse,
+  arrow: copy.toolArrow,
+  note: copy.toolNote,
+};
 
 /** True for elements where typing must never be taken as a board shortcut. */
 function isEditable(target: EventTarget): boolean {
@@ -155,6 +167,27 @@ export function BoardView(props: BoardViewProps) {
             }
           />
         ))}
+        {props.peerSelections.map((sel) => {
+          const s = locks[sel.shapeId] ? undefined : shapes.find((shape) => shape.id === sel.shapeId);
+          if (!s) return null; // gone, or someone is dragging it and the lock outline says so already
+          const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
+          return (
+            <g key={sel.clientId} className="peer-selection" data-test-id="peer-selection" pointerEvents="none">
+              <rect className="peer-selection-halo" x={r.x - 6} y={r.y - 6} width={r.w + 12} height={r.h + 12} />
+              <rect
+                className="peer-selection-line"
+                x={r.x - 6}
+                y={r.y - 6}
+                width={r.w + 12}
+                height={r.h + 12}
+                stroke={displayColor(sel.color)}
+              />
+              <text x={r.x - 6} y={Math.max(30, r.y - 14)} className="peer-selection-name">
+                {sel.name}
+              </text>
+            </g>
+          );
+        })}
         {locked.map((s) => {
           const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
           return (
@@ -183,7 +216,7 @@ export function BoardView(props: BoardViewProps) {
           >
             <path d="M0 0 L0 28 L8 21 L14 34 L20 31 L14 19 L25 19 Z" fill={p.color} className="pointer-arrow" />
             <text x={26} y={46} className="pointer-name">
-              {p.name}
+              {copy.pointerLabel(p.name, p.tool ? TOOL_NAMES[p.tool] : null)}
             </text>
           </g>
         ))}

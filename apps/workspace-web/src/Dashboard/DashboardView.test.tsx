@@ -23,6 +23,7 @@ const view = (over: Partial<DashboardViewProps> = {}) =>
       creating={false}
       createError={null}
       onNameChange={() => {}}
+      onSuggest={() => {}}
       onCreate={() => {}}
       onRetry={() => {}}
       {...over}
@@ -64,6 +65,13 @@ describe("DashboardView", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading workspaces");
   });
 
+  it("calls onSuggest when Suggest another name is pressed", async () => {
+    const onSuggest = vi.fn();
+    view({ onSuggest });
+    await userEvent.click(screen.getByTestId("workspace-suggest"));
+    expect(onSuggest).toHaveBeenCalledTimes(1);
+  });
+
   it("disables Create while the name is blank and enables it once there is text", () => {
     const { rerender } = view({ name: "   " });
     expect(screen.getByTestId("workspace-create")).toBeDisabled();
@@ -78,6 +86,7 @@ describe("DashboardView", () => {
         creating={false}
         createError={null}
         onNameChange={() => {}}
+        onSuggest={() => {}}
         onCreate={() => {}}
         onRetry={() => {}}
       />,

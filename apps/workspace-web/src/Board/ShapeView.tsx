@@ -1,5 +1,6 @@
 import type { Shape } from "@realtime/protocol";
 import { memo } from "react";
+import { displayColor } from "../palette";
 import { normalizeRect } from "./geometry";
 
 /** Props for {@link ShapeView}. */
@@ -30,7 +31,8 @@ function arrowHead(shape: Pick<Shape, "x" | "y" | "w" | "h">): string {
  * shape the others (same object, same props) are not rendered again.
  */
 export const ShapeView = memo(function ShapeView({ shape, testId, noteEditor }: ShapeViewProps) {
-  const common = { "data-test-id": testId, stroke: shape.color, strokeWidth: STROKE_WIDTH, fill: "none" } as const;
+  const stroke = displayColor(shape.color);
+  const common = { "data-test-id": testId, stroke, strokeWidth: STROKE_WIDTH, fill: "none" } as const;
   switch (shape.type) {
     case "pen": {
       const pts = shape.points ?? [];
@@ -72,7 +74,7 @@ export const ShapeView = memo(function ShapeView({ shape, testId, noteEditor }: 
             width={r.w}
             height={r.h}
             rx={6}
-            stroke={shape.color}
+            stroke={stroke}
             strokeWidth={3}
           />
           <foreignObject x={r.x} y={r.y} width={r.w} height={r.h}>

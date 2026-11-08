@@ -109,6 +109,11 @@ button {
   font-weight: 600;
   cursor: pointer;
 }
+button.ghost {
+  border: 1px solid var(--muted);
+  background: transparent;
+  color: var(--ink);
+}
 button:hover:not(:disabled) {
   filter: brightness(1.08);
 }
@@ -405,6 +410,24 @@ button:disabled {
 .handle[data-handle="e"],
 .handle[data-handle="w"] {
   cursor: ew-resize;
+}
+.peer-selection-halo {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 7;
+}
+.peer-selection-line {
+  fill: none;
+  stroke-width: 3;
+  stroke-dasharray: 2 6;
+  stroke-linecap: round;
+}
+.peer-selection-name {
+  fill: var(--muted);
+  stroke: var(--surface);
+  stroke-width: 6px;
+  paint-order: stroke;
+  font-size: 22px;
 }
 .lock-outline rect {
   fill: none;

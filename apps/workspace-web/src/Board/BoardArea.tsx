@@ -27,6 +27,7 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         draftStroke={b.draftStroke}
         draftShape={b.draftShape}
         pointers={b.pointers}
+        peerSelections={b.peerSelections}
         editingNoteId={b.editingNoteId}
         selectedId={b.selectedId}
         locks={b.locks}

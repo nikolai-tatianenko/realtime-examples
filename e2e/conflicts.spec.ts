@@ -34,7 +34,7 @@ test("moving and recolouring one shape at once keeps both changes", async ({ bro
 
   // Bob's connection is held while both edit, so neither edit can see the other: they are truly concurrent.
   await disconnect(bob.page);
-  await bob.page.getByTestId("color-dc2626").click();
+  await bob.page.getByTestId("color-e14545").click();
   await pickTool(alice.page, "select");
   await drag(alice.page, { x: 300, y: 260 }, { x: 700, y: 560 });
   await reconnect(bob.page);
@@ -42,8 +42,8 @@ test("moving and recolouring one shape at once keeps both changes", async ({ bro
   for (const page of [alice.page, bob.page]) {
     await expect
       .poll(async () => look((await readShape(page, id))!))
-      .toMatchObject({ x: 600, y: 500, color: "#dc2626" });
-    await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#dc2626");
+      .toMatchObject({ x: 600, y: 500, color: "#e14545" });
+    await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#e14545");
   }
 });
 
@@ -67,16 +67,23 @@ test("dragging one shape from two windows shows the soft lock and ends on the sa
   await expect(alice.page.getByTestId("lock-outline")).toContainText("Bob");
   await expect(bob.page.getByTestId("lock-outline")).toContainText("Alice");
 
-  // Alice lets go first; Bob keeps moving and lets go after her, so Bob's position is the last write. After the
-  // reconnect the writes are sequential, so this test proves the lock outlines, the shared end position and the
-  // loser's notice; convergence of truly concurrent writes of x/y is proven by the unit tests in
+  // Alice moves, then Bob moves after her, so Bob's position is the last write; Alice lets go only once Bob's write
+  // has reached her, so her lost-drag check (500 ms after she lets go) always sees it, however slow the machine.
+  // After the reconnect the writes are sequential, so this test proves the lock outlines, the shared end position and
+  // the loser's notice; convergence of truly concurrent writes of x/y is proven by the unit tests in
   // packages/whiteboard/src/board.test.ts ("concurrent edits").
-  await moveTo(alice.page, { x: 500, y: 400 });
-  await alice.page.mouse.up();
-  await moveTo(bob.page, { x: 150, y: 500 });
-  await bob.page.mouse.up();
-
   const expected = { x: 50, y: 440 }; // the shape's corner moved by Bob's (150 - 300, 500 - 260)
+  await moveTo(alice.page, { x: 500, y: 400 });
+  await expect.poll(async () => look((await readShape(bob.page, id))!)).toMatchObject({ x: 400, y: 340 }); // Alice: (500 - 300, 400 - 260)
+  // Bob keeps his pointer moving until his position has reached Alice: a write throttled or delayed on a busy machine
+  // is sent again, and the end position is the same either way.
+  await expect(async () => {
+    await moveTo(bob.page, { x: 170, y: 500 }, 1);
+    await moveTo(bob.page, { x: 150, y: 500 }, 1);
+    await expect.poll(async () => look((await readShape(alice.page, id))!), { timeout: 1_000 }).toMatchObject(expected);
+  }).toPass({ timeout: 15_000 });
+  await alice.page.mouse.up();
+  await bob.page.mouse.up();
   for (const page of [alice.page, bob.page]) {
     await expect.poll(async () => look((await readShape(page, id))!)).toMatchObject(expected);
   }

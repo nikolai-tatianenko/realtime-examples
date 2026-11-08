@@ -14,7 +14,7 @@ describe("Hub", () => {
     render(<Hub />);
 
     expect(screen.getAllByRole("article")).toHaveLength(4);
-    expect(await screen.findByText("3 of 3 demos running")).toBeInTheDocument();
+    expect(await screen.findByText("4 of 4 demos running")).toBeInTheDocument();
   });
 
   it("explains how to start a demo that does not answer", async () => {
@@ -25,7 +25,7 @@ describe("Hub", () => {
 
     render(<Hub />);
 
-    expect(await screen.findByText("0 of 3 demos running")).toBeInTheDocument();
-    expect(screen.getAllByText(/pnpm dev/)).toHaveLength(3);
+    expect(await screen.findByText("0 of 4 demos running")).toBeInTheDocument();
+    expect(screen.getAllByText(/pnpm dev/)).toHaveLength(4);
   });
 });

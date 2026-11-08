@@ -61,7 +61,8 @@ export const PROJECTS: Project[] = [
     proves:
       "Conflicts on shapes are prevented with presence hints and resolved by merging, with end-to-end tests that drive several real browsers.",
     stack: "Next.js 16, Yjs, Playwright",
-    status: "planned",
-    note: "The design is written and waiting for approval. Nothing is built yet.",
+    status: "ready",
+    url: "http://localhost:3100/",
+    shot: "/shots/workspace.png",
   },
 ];

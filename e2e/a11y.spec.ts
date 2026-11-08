@@ -75,10 +75,10 @@ test("every tool is reachable and operable by keyboard", async ({ browser }) => 
   await page.keyboard.press("ArrowDown");
   await expect.poll(async () => readShape(page, id)).toMatchObject({ x: start.x + 10, y: start.y + 1 });
 
-  await tabTo(page, "color-dc2626");
+  await tabTo(page, "color-e14545");
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#dc2626");
-  await expect(page.getByTestId("color-dc2626")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#e14545");
+  await expect(page.getByTestId("color-e14545")).toHaveAttribute("aria-pressed", "true");
 
   await tabTo(page, "bring-to-front");
   await page.keyboard.press("Enter");
@@ -92,7 +92,7 @@ test("every tool is reachable and operable by keyboard", async ({ browser }) => 
   // Undo and redo by keyboard: Ctrl+Z and Ctrl+Shift+Z on the focused board, and the Undo button.
   await expect(page.getByTestId("board-surface")).toBeFocused();
   await page.keyboard.press("Control+z");
-  await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#dc2626");
+  await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#e14545");
   await page.keyboard.press("Control+Shift+z");
   await expect(page.getByTestId(`shape-${id}`)).toHaveCount(0);
   await page.keyboard.press("Control+z");
