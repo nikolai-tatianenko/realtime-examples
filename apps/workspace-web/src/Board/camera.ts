@@ -60,6 +60,24 @@ export function fitCamera(size: SurfaceSize): Camera {
   return { x: 0, y: 0, zoom: clampZoom(Math.min(size.width / INITIAL_VIEW.width, size.height / INITIAL_VIEW.height)) };
 }
 
+/**
+ * The camera after the surface changed from `from` to `to` pixels (a window resize, a panel opening). A camera that is
+ * still the fitted start view is fitted again to the new size; any other view keeps the world point at the centre of
+ * the surface where it was, so the content you were looking at stays in front of you instead of drifting off a corner.
+ */
+export function adaptCamera(camera: Camera, from: SurfaceSize, to: SurfaceSize): Camera {
+  if (to.width <= 0 || to.height <= 0 || (from.width === to.width && from.height === to.height)) return camera;
+  const fitted = fitCamera(from);
+  if (camera.x === fitted.x && camera.y === fitted.y && Math.abs(camera.zoom - fitted.zoom) < 1e-9) {
+    return fitCamera(to);
+  }
+  return {
+    x: camera.x + (from.width - to.width) / (2 * camera.zoom),
+    y: camera.y + (from.height - to.height) / (2 * camera.zoom),
+    zoom: camera.zoom,
+  };
+}
+
 const key = (workspace: string) => `workspace-camera:${workspace}`;
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);

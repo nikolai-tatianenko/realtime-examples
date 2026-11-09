@@ -39,7 +39,7 @@ const base: BoardViewProps = {
     onPointerUp: noop,
     onPointerLeave: noop,
     onPointerCancel: noop,
-    onKey: () => false,
+    onAction: () => false,
   },
   selectedId: null,
   locks: {},
@@ -364,15 +364,14 @@ describe("selection UI", () => {
   });
 
   it("sends board keys to the handler, with Shift", async () => {
-    const onKey = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onKey }} />);
+    const onAction = vi.fn(() => true);
+    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
     screen.getByTestId("board-surface").focus();
     await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}{Delete}{Escape}");
-    expect(onKey.mock.calls).toEqual([
-      ["Shift", true],
-      ["ArrowRight", true],
-      ["Delete", false],
-      ["Escape", false],
+    expect(onAction.mock.calls).toEqual([
+      [{ type: "nudge", dx: 10, dy: 0 }],
+      [{ type: "delete" }],
+      [{ type: "escape" }],
     ]);
   });
 
@@ -406,20 +405,26 @@ describe("selection UI", () => {
   });
 
   it("ignores Delete, Backspace, Escape and arrows while typing in a note", async () => {
-    const onKey = vi.fn(() => true);
+    const onAction = vi.fn(() => true);
     const note = s({ id: "n", type: "note", text: "Hi" });
     render(
-      <BoardView {...base} shapes={[note]} selectedId="n" editingNoteId="n" handlers={{ ...base.handlers, onKey }} />,
+      <BoardView
+        {...base}
+        shapes={[note]}
+        selectedId="n"
+        editingNoteId="n"
+        handlers={{ ...base.handlers, onAction }}
+      />,
     );
     const field = screen.getByTestId("note-text-n");
     field.focus();
     await userEvent.keyboard("{Backspace}{Delete}{Escape}{ArrowLeft}{ArrowDown}");
-    expect(onKey).not.toHaveBeenCalled();
+    expect(onAction).not.toHaveBeenCalled();
   });
 
   it("ignores board keys in any contenteditable element inside the board area", async () => {
-    const onKey = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onKey }} />);
+    const onAction = vi.fn(() => true);
+    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
     const editable = document.createElement("div");
     editable.contentEditable = "true";
     // jsdom does not implement isContentEditable
@@ -427,15 +432,135 @@ describe("selection UI", () => {
     screen.getByTestId("board").appendChild(editable);
     editable.focus();
     await userEvent.keyboard("{Delete}{Backspace}");
-    expect(onKey).not.toHaveBeenCalled();
+    expect(onAction).not.toHaveBeenCalled();
   });
 
   it("does not take arrow keys from the tool buttons", async () => {
-    const onKey = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onKey }} />);
+    const onAction = vi.fn(() => true);
+    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
     screen.getByRole("radio", { name: "Select" }).focus();
     await userEvent.keyboard("{ArrowRight}");
-    expect(onKey).not.toHaveBeenCalled();
+    expect(onAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("keyboard shortcuts", () => {
+  const rect = s({ id: "r" });
+  const redo = vi.fn();
+  const setupKeys = () => {
+    const onAction = vi.fn(() => true);
+    render(
+      <BoardView
+        {...base}
+        shapes={[rect]}
+        selectedId="r"
+        history={{ canUndo: true, canRedo: true, undo: vi.fn(), redo }}
+        handlers={{ ...base.handlers, onAction }}
+      />,
+    );
+    return onAction;
+  };
+
+  it("sends tool keys, Cmd+D, Cmd+C, Cmd+V and Tab from the board surface, and Ctrl+Y redoes", async () => {
+    const onAction = setupKeys();
+    screen.getByTestId("board-surface").focus();
+    await userEvent.keyboard("r");
+    await userEvent.keyboard("{Control>}y{/Control}");
+    await userEvent.keyboard("{Meta>}d{/Meta}{Meta>}c{/Meta}{Meta>}v{/Meta}");
+    await userEvent.keyboard("{Tab}");
+    expect((onAction.mock.calls as unknown as Array<[unknown]>).map(([a]) => a)).toEqual([
+      { type: "tool", tool: "rect" },
+      { type: "duplicate" },
+      { type: "copy" },
+      { type: "paste" },
+      { type: "cycle", step: 1 },
+    ]);
+    expect(redo).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Tab to move focus when the board does not take it", async () => {
+    const onAction = vi.fn(() => false);
+    render(<BoardView {...base} shapes={[rect]} handlers={{ ...base.handlers, onAction }} />);
+    screen.getByTestId("board-surface").focus();
+    await userEvent.tab();
+    expect(screen.getByTestId("board-surface")).not.toHaveFocus();
+  });
+
+  it("does not take Cmd+Z, Cmd+C, Cmd+V, Cmd+D or Tab from a button inside the board", async () => {
+    const onAction = setupKeys();
+    screen.getByRole("radio", { name: "Select" }).focus();
+    await userEvent.keyboard("{Meta>}z{/Meta}{Meta>}c{/Meta}{Meta>}v{/Meta}{Meta>}d{/Meta}");
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("ignores every shortcut, tool keys and Cmd combinations included, while typing in a note", async () => {
+    const onAction = vi.fn(() => true);
+    const note = s({ id: "n", type: "note", text: "Hi" });
+    render(<BoardView {...base} shapes={[note]} editingNoteId="n" handlers={{ ...base.handlers, onAction }} />);
+    screen.getByTestId("note-text-n").focus();
+    await userEvent.keyboard("rvpn{Meta>}z{/Meta}{Meta>}c{/Meta}{Meta>}v{/Meta}{Meta>}d{/Meta}{Tab}");
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("ignores shortcuts typed into any other field in the board area", async () => {
+    const onAction = vi.fn(() => true);
+    render(<BoardView {...base} shapes={[rect]} handlers={{ ...base.handlers, onAction }} />);
+    const input = document.createElement("input");
+    screen.getByTestId("board").appendChild(input);
+    input.focus();
+    await userEvent.keyboard("rpn{Delete}{Escape}");
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("has undo and redo buttons in the toolbar that call the history", async () => {
+    const undo = vi.fn();
+    const redo = vi.fn();
+    render(<BoardView {...base} history={{ canUndo: true, canRedo: true, undo, redo }} />);
+    await userEvent.click(screen.getByTestId("undo"));
+    await userEvent.click(screen.getByTestId("redo"));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(redo).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("overlays at any zoom", () => {
+  const peers = [{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }];
+  const props = { ...base, shapes: [s({ id: "r", x: 300, y: 200, w: 100, h: 50 })] };
+  const box = (el: Element) => ({
+    x: Number(el.getAttribute("x")),
+    y: Number(el.getAttribute("y")),
+    w: Number(el.getAttribute("width")),
+    h: Number(el.getAttribute("height")),
+  });
+
+  it.each([0.25, 1, 4])("keeps the peer outline padding and name label the same size on screen at zoom %s", (zoom) => {
+    render(<BoardView {...props} peerSelections={peers} camera={{ x: 0, y: 0, zoom }} />);
+    const group = screen.getByTestId("peer-selection");
+    const line = group.querySelector(".peer-selection-line")!;
+    const b = box(line);
+    expect((300 - b.x) * zoom).toBeCloseTo(6);
+    expect((b.w - 100) * zoom).toBeCloseTo(12);
+    expect(line).toHaveAttribute("vector-effect", "non-scaling-stroke");
+    expect(group.querySelector(".peer-selection-halo")).toHaveAttribute("vector-effect", "non-scaling-stroke");
+    expect(group.querySelector("text")!.getAttribute("transform")).toContain(`scale(${1 / zoom})`);
+  });
+
+  it.each([0.25, 1, 4])("keeps the lock outline padding and name label the same size on screen at zoom %s", (zoom) => {
+    render(<BoardView {...props} locks={{ r: { name: "Grace" } }} camera={{ x: 0, y: 0, zoom }} />);
+    const group = screen.getByTestId("lock-outline");
+    const rectEl = group.querySelector("rect")!;
+    const b = box(rectEl);
+    expect((200 - b.y) * zoom).toBeCloseTo(10);
+    expect((b.h - 50) * zoom).toBeCloseTo(20);
+    expect(rectEl).toHaveAttribute("vector-effect", "non-scaling-stroke");
+    expect(group.querySelector("text")!.getAttribute("transform")).toContain(`scale(${1 / zoom})`);
+  });
+
+  it("puts the label above the outline even for a shape far from the origin", () => {
+    render(<BoardView {...props} shapes={[s({ id: "r", x: -500, y: -900, w: 10, h: 10 })]} peerSelections={peers} />);
+    const label = screen.getByTestId("peer-selection").querySelector("text")!.getAttribute("transform")!;
+    const y = Number(/translate\(\S+ (\S+)\)/.exec(label)![1]);
+    expect(y).toBeLessThan(-900);
   });
 });
 
@@ -705,7 +830,9 @@ describe("Camera in the board view", () => {
     const b = outlines();
     // World geometry is identical; only the visible window differs.
     expect(b.shape).toEqual(a.shape);
-    expect(b.peer).toEqual(a.peer);
+    // The outline has a constant padding on screen, so its box differs; its centre is the same world point.
+    const centre = (r: Array<string | null>) => [Number(r[0]) + Number(r[2]) / 2, Number(r[1]) + Number(r[3]) / 2];
+    expect(centre(b.peer)).toEqual(centre(a.peer));
     expect(b.pointer).toBe(a.pointer);
     expect(a.viewBox).toBe("0 0 1600 1000");
     expect(b.viewBox).toBe("250 120 400 250");

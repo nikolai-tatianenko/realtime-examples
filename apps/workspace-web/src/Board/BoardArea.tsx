@@ -19,9 +19,9 @@ export interface BoardAreaProps {
 
 /** The whiteboard of a workspace: wires the board hook to the view. */
 export function BoardArea({ board, session, me }: BoardAreaProps) {
-  const b = useBoard(board, session.provider.awareness, me);
   const surface = useRef<SVGSVGElement>(null);
   const { camera, size, actions } = useCamera(session.provider.roomname ?? "", surface);
+  const b = useBoard(board, session.provider.awareness, me, camera.zoom);
   return (
     <div className="board-area" data-test-id="board-area">
       <BoardView
