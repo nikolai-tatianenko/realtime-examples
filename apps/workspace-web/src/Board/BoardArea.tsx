@@ -1,9 +1,11 @@
 import type { DocSession } from "@realtime/collab-editor";
 import type { DocPeer } from "@realtime/protocol";
 import type { Board } from "@realtime/whiteboard";
+import { useRef } from "react";
 import { BoardView } from "./BoardView";
 import { Notices } from "./Notices";
 import { useBoard } from "./useBoard";
+import { useCamera } from "./useCamera";
 
 /** Props for {@link BoardArea}. */
 export interface BoardAreaProps {
@@ -18,6 +20,8 @@ export interface BoardAreaProps {
 /** The whiteboard of a workspace: wires the board hook to the view. */
 export function BoardArea({ board, session, me }: BoardAreaProps) {
   const b = useBoard(board, session.provider.awareness, me);
+  const surface = useRef<SVGSVGElement>(null);
+  const { camera, size, actions } = useCamera(session.provider.roomname ?? "", surface);
   return (
     <div className="board-area" data-test-id="board-area">
       <BoardView
@@ -34,6 +38,10 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         actions={b.actions}
         history={b.history}
         handlers={b.handlers}
+        camera={camera}
+        size={size}
+        cameraActions={actions}
+        surfaceRef={surface}
         onToolChange={b.setTool}
         onNoteText={b.setNoteText}
         onNoteBlur={b.stopEditing}

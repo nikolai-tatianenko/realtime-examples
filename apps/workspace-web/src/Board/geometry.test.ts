@@ -1,11 +1,10 @@
 import type { Shape } from "@realtime/protocol";
 import { describe, expect, it } from "vitest";
 import {
-  BOARD_HEIGHT,
-  BOARD_WIDTH,
   MIN_SIZE,
+  WORLD_MAX,
+  WORLD_MIN,
   changedKeys,
-  clientToBoard,
   hitTest,
   moveShapePatch,
   normalizeRect,
@@ -54,19 +53,6 @@ describe("normalizeRect", () => {
   });
 });
 
-describe("clientToBoard", () => {
-  const rect = { left: 100, top: 50, width: 800, height: 500 } as DOMRect;
-
-  it("scales client pixels into the 1600 x 1000 board space", () => {
-    expect(clientToBoard(rect, 100, 50)).toEqual({ x: 0, y: 0 });
-    expect(clientToBoard(rect, 500, 300)).toEqual({ x: BOARD_WIDTH / 2, y: BOARD_HEIGHT / 2 });
-  });
-
-  it("returns 0,0 for an element with no size instead of dividing by zero", () => {
-    expect(clientToBoard({ left: 0, top: 0, width: 0, height: 0 } as DOMRect, 5, 5)).toEqual({ x: 0, y: 0 });
-  });
-});
-
 describe("strokeToShape", () => {
   it("anchors the bounding box top-left and makes points relative to it", () => {
     expect(strokeToShape([30, 40, 50, 20, 70, 60])).toEqual({
@@ -100,14 +86,21 @@ describe("resizeRect", () => {
     expect(resizeRect(r, "nw", { x: 900, y: 900 })).toEqual({ x: 290, y: 190, w: MIN_SIZE, h: MIN_SIZE });
   });
 
-  it("clamps to the board", () => {
+  it("clamps to the world limits, which lie far outside the first screen", () => {
     expect(resizeRect(r, "se", { x: 5000, y: 5000 })).toEqual({
       x: 100,
       y: 100,
-      w: BOARD_WIDTH - 100,
-      h: BOARD_HEIGHT - 100,
+      w: 4900,
+      h: 4900,
     });
-    expect(resizeRect(r, "nw", { x: -50, y: -50 })).toEqual({ x: 0, y: 0, w: 300, h: 200 });
+    expect(resizeRect(r, "nw", { x: -50, y: -50 })).toEqual({ x: -50, y: -50, w: 350, h: 250 });
+    expect(resizeRect(r, "se", { x: 1e9, y: 1e9 })).toEqual({ x: 100, y: 100, w: WORLD_MAX - 100, h: WORLD_MAX - 100 });
+    expect(resizeRect(r, "nw", { x: -1e9, y: -1e9 })).toEqual({
+      x: WORLD_MIN,
+      y: WORLD_MIN,
+      w: 300 - WORLD_MIN,
+      h: 200 - WORLD_MIN,
+    });
   });
 });
 
@@ -115,11 +108,19 @@ describe("moveShapePatch", () => {
   it("moves by the delta", () => {
     expect(moveShapePatch({ x: 10, y: 10, w: 50, h: 50 }, 5, -3)).toEqual({ x: 15, y: 7 });
   });
-  it("keeps the whole shape on the board, also for an arrow with negative size", () => {
-    expect(moveShapePatch({ x: 10, y: 10, w: 50, h: 50 }, -100, -100)).toEqual({ x: 0, y: 0 });
-    expect(moveShapePatch({ x: 1500, y: 900, w: 50, h: 50 }, 500, 500)).toEqual({ x: 1550, y: 950 });
-    expect(moveShapePatch({ x: 100, y: 100, w: -80, h: -40 }, -500, -500)).toEqual({ x: 80, y: 40 });
-    expect(moveShapePatch({ x: 100, y: 100, w: -80, h: -40 }, 5000, 5000)).toEqual({ x: 1600, y: 1000 });
+  it("keeps the whole shape inside the world limits, also for an arrow with negative size", () => {
+    expect(moveShapePatch({ x: 10, y: 10, w: 50, h: 50 }, -100, -100)).toEqual({ x: -90, y: -90 });
+    expect(moveShapePatch({ x: 10, y: 10, w: 50, h: 50 }, -1e9, -1e9)).toEqual({ x: WORLD_MIN, y: WORLD_MIN });
+    expect(moveShapePatch({ x: 1500, y: 900, w: 50, h: 50 }, 1e9, 1e9)).toEqual({
+      x: WORLD_MAX - 50,
+      y: WORLD_MAX - 50,
+    });
+    // an arrow's box is x 20..100, y 60..100
+    expect(moveShapePatch({ x: 100, y: 100, w: -80, h: -40 }, -1e9, -1e9)).toEqual({
+      x: WORLD_MIN + 80,
+      y: WORLD_MIN + 40,
+    });
+    expect(moveShapePatch({ x: 100, y: 100, w: -80, h: -40 }, 1e9, 1e9)).toEqual({ x: WORLD_MAX, y: WORLD_MAX });
   });
 });
 

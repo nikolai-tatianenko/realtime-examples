@@ -383,6 +383,18 @@ button:disabled {
 .board-surface[data-tool="select"] {
   cursor: default;
 }
+.board-surface[data-pan="ready"] {
+  cursor: grab;
+}
+.board-surface[data-pan="active"] {
+  cursor: grabbing;
+}
+.zoom-level {
+  align-self: center;
+  min-width: 3.5rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .selection-outline {
   fill: none;
   stroke: var(--accent);

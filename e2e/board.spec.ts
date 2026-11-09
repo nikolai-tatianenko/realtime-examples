@@ -1,4 +1,4 @@
-import { addNote, centre, drag, drawShape, openNote, pickTool, readShape, selectAt } from "./support/board";
+import { addNote, centre, drag, drawShape, openNote, pickTool, readShape, readShapes, selectAt } from "./support/board";
 import { allowConsoleError, createWorkspace, expect, newUserContext, openUser, stackUrls, test } from "./support/users";
 
 test("a stroke drawn by one user appears for the other", async ({ browser }) => {
@@ -14,6 +14,42 @@ test("a stroke drawn by one user appears for the other", async ({ browser }) => 
   expect(await stroke(bob.page).evaluate((el) => el.tagName)).toBe("polyline");
   expect(await stroke(bob.page).getAttribute("points")).toBe(await stroke(alice.page).getAttribute("points"));
   expect(await stroke(bob.page).getAttribute("stroke")).toBe(await stroke(alice.page).getAttribute("stroke"));
+});
+
+test("zooming and panning move only your own view: a shape drawn afterwards lands at the right world position", async ({
+  browser,
+}) => {
+  const workspace = await createWorkspace("Camera");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+  const surface = alice.page.getByTestId("board-surface");
+  const zoom = alice.page.getByTestId("zoom-level");
+
+  const fitted = await zoom.innerText();
+  await alice.page.getByTestId("zoom-in").click();
+  await expect(zoom).not.toHaveText(fitted);
+  const box = (await surface.boundingBox())!;
+  await alice.page.mouse.move(box.x + 100, box.y + 100);
+  await alice.page.mouse.wheel(0, 120); // pans the view, does not zoom
+  await expect(bob.page.getByTestId("zoom-level")).toHaveText(fitted); // Bob's view did not move
+
+  // Draw by screen pixels: the stored shape is in world units, so its size is the pixel size divided by the zoom.
+  const before = new Set((await readShapes(alice.page)).map((x) => x.id));
+  await pickTool(alice.page, "rect");
+  await alice.page.mouse.move(box.x + 200, box.y + 200);
+  await alice.page.mouse.down();
+  await alice.page.mouse.move(box.x + 400, box.y + 320, { steps: 6 });
+  await alice.page.mouse.up();
+  await expect.poll(async () => (await readShapes(alice.page)).length - before.size).toBe(1);
+  const rect = (await readShapes(alice.page)).find((x) => !before.has(x.id))!;
+  const scale = parseInt(await zoom.innerText(), 10) / 100;
+  // the label is rounded to a whole percent, so allow a few world units
+  expect(rect.w).toBeCloseTo(200 / scale, -1);
+  expect(rect.h).toBeCloseTo(120 / scale, -1);
+  await expect(bob.page.getByTestId(`shape-${rect.id}`)).toBeVisible();
+
+  await alice.page.getByTestId("reset-view").click();
+  await expect(zoom).toHaveText(fitted);
 });
 
 test("presence shows the other person's pointer with their tool, and the shape they have selected", async ({
