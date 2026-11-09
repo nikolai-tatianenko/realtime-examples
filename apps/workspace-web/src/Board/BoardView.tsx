@@ -5,6 +5,7 @@ import { ColorPicker } from "./ColorPicker";
 import { screenToWorld, viewBox, type Camera, type SurfaceSize } from "./camera";
 import { normalizeRect, type HandleId } from "./geometry";
 import { Handles } from "./Handles";
+import { shortcutFor } from "./shortcuts";
 import { ShapeView } from "./ShapeView";
 import { Toolbar, ZoomControls } from "./Toolbar";
 import type { CameraActions } from "./useCamera";
@@ -68,6 +69,18 @@ function isEditable(target: EventTarget): boolean {
   );
 }
 
+/** Gap between a shape and another person's selection outline or drag lock outline, in screen pixels. */
+const PEER_PAD = 6;
+const LOCK_PAD = 10;
+/** Gap between an outline and the name above it, in screen pixels. */
+const LABEL_GAP = 8;
+
+/** The outline rectangle of a shape, `pad` world units outside it. The caller divides screen pixels by the zoom. */
+function outlineBox(s: Pick<Shape, "x" | "y" | "w" | "h">, pad: number) {
+  const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
+  return { x: r.x - pad, y: r.y - pad, width: r.w + 2 * pad, height: r.h + 2 * pad };
+}
+
 /** Zoom factor of the zoom in and out buttons. */
 const ZOOM_STEP = 1.25;
 
@@ -122,23 +135,22 @@ export function BoardView(props: BoardViewProps) {
       setSpaceHeld(true);
       return;
     }
-    // Undo/redo only when the board surface itself has focus: the note editor, the document editor (which has its own
-    // undo) and any field keep their own Ctrl+Z.
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") {
-      if (e.target === surface.current && !e.defaultPrevented) {
-        e.preventDefault();
-        if (e.shiftKey) props.history.redo();
-        else props.history.undo();
-      }
-      return;
-    }
     // Typing in a note or any field must never delete or move a shape; keys already used by the toolbar are left alone.
     if (e.defaultPrevented || isEditable(e.target)) return;
-    // Arrow keys nudge only from the board itself, so they still operate the tool and swatch buttons.
-    if (e.key.startsWith("Arrow") && e.target !== surface.current) return;
-    if (handlers.onKey(e.key, e.shiftKey)) {
+    const action = shortcutFor(e);
+    if (!action) return;
+    // These keys have a job of their own anywhere else (Cmd+Z in the document editor, Cmd+C on selected text, Tab to
+    // move focus, arrows on the tool buttons), so they act only when the board surface itself has focus.
+    const surfaceOnly = !["tool", "delete", "escape"].includes(action.type);
+    if (surfaceOnly && e.target !== surface.current) return;
+    if (action.type === "undo" || action.type === "redo") {
       e.preventDefault();
-      if (e.key === "Escape" || e.key === "Delete" || e.key === "Backspace") surface.current?.focus();
+      props.history[action.type]();
+      return;
+    }
+    if (handlers.onAction(action)) {
+      e.preventDefault();
+      if (action.type === "escape" || action.type === "delete") surface.current?.focus();
     }
   };
 
@@ -251,30 +263,34 @@ export function BoardView(props: BoardViewProps) {
         {props.peerSelections.map((sel) => {
           const s = locks[sel.shapeId] ? undefined : shapes.find((shape) => shape.id === sel.shapeId);
           if (!s) return null; // gone, or someone is dragging it and the lock outline says so already
-          const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
+          const box = outlineBox(s, PEER_PAD / camera.zoom);
           return (
             <g key={sel.clientId} className="peer-selection" data-test-id="peer-selection" pointerEvents="none">
-              <rect className="peer-selection-halo" x={r.x - 6} y={r.y - 6} width={r.w + 12} height={r.h + 12} />
+              <rect className="peer-selection-halo" {...box} vectorEffect="non-scaling-stroke" />
               <rect
                 className="peer-selection-line"
-                x={r.x - 6}
-                y={r.y - 6}
-                width={r.w + 12}
-                height={r.h + 12}
+                {...box}
+                vectorEffect="non-scaling-stroke"
                 stroke={displayColor(sel.color)}
               />
-              <text x={r.x - 6} y={Math.max(30, r.y - 14)} className="peer-selection-name">
+              <text
+                transform={`translate(${box.x} ${box.y - LABEL_GAP / camera.zoom}) scale(${1 / camera.zoom})`}
+                className="peer-selection-name"
+              >
                 {sel.name}
               </text>
             </g>
           );
         })}
         {locked.map((s) => {
-          const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
+          const box = outlineBox(s, LOCK_PAD / camera.zoom);
           return (
             <g key={s.id} className="lock-outline" data-test-id="lock-outline" pointerEvents="none">
-              <rect x={r.x - 10} y={r.y - 10} width={r.w + 20} height={r.h + 20} />
-              <text x={r.x - 10} y={Math.max(30, r.y - 18)} className="lock-name">
+              <rect {...box} vectorEffect="non-scaling-stroke" />
+              <text
+                transform={`translate(${box.x} ${box.y - LABEL_GAP / camera.zoom}) scale(${1 / camera.zoom})`}
+                className="lock-name"
+              >
                 {locks[s.id]!.name}
               </text>
             </g>

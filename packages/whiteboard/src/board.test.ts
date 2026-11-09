@@ -4,9 +4,11 @@ import * as Y from "yjs";
 import {
   addShape,
   bringToFront,
+  copyShapes,
   createBoard,
   deleteShape,
   observeShapes,
+  pasteShapes,
   readShapes,
   restoreShape,
   setNoteText,
@@ -314,6 +316,137 @@ describe("undo", () => {
 
     expect(shapeOf(b, stroke)).toBeUndefined();
     expect(readShapes(b)).toHaveLength(1);
+  });
+});
+
+describe("redo", () => {
+  it("redo re-applies only my own undone change and keeps what someone else changed meanwhile", () => {
+    const { a, b, id } = twoUsers();
+    updateShape(a, id, { x: 300 });
+    sync(a, b);
+    a.undo.undo();
+    sync(a, b);
+    updateShape(b, id, { color: "#abcdef" });
+    sync(a, b);
+    a.undo.redo();
+    sync(a, b);
+
+    for (const board of [a, b]) expect(shapeOf(board, id)).toMatchObject({ x: 300, color: "#abcdef" });
+    expect(b.undo.undoStack).toHaveLength(1); // the redo added nothing to B's history
+    expect(b.undo.redoStack).toHaveLength(0);
+  });
+
+  it("redo never re-applies a change someone else undid", () => {
+    const { a, b, id } = twoUsers();
+    updateShape(b, id, { x: 400 });
+    sync(a, b);
+    b.undo.undo();
+    sync(a, b);
+    a.undo.redo(); // A has nothing to redo: B's undone move is B's alone
+    sync(a, b);
+
+    for (const board of [a, b]) expect(shapeOf(board, id)?.x).toBe(10);
+  });
+
+  it("redo does not resurrect a shape someone else deleted", () => {
+    const { a, b, id } = twoUsers();
+    updateShape(a, id, { x: 300 });
+    sync(a, b);
+    a.undo.undo();
+    sync(a, b);
+    deleteShape(b, id);
+    sync(a, b);
+    a.undo.redo();
+    sync(a, b);
+
+    expect(readShapes(a)).toEqual([]);
+    expect(readShapes(b)).toEqual([]);
+  });
+
+  it("redo does not bring back my own drawing after someone else deleted it", () => {
+    const { a, b } = twoUsers();
+    const stroke = addShape(a, { type: "pen", x: 1, y: 1, w: 4, h: 4, color: "#000000", points: [0, 0, 4, 4] });
+    sync(a, b);
+    deleteShape(b, stroke);
+    sync(a, b);
+    a.undo.undo(); // nothing left to remove; the stroke stays deleted
+    sync(a, b);
+    a.undo.redo();
+    sync(a, b);
+
+    expect(shapeOf(a, stroke)).toBeUndefined();
+    expect(shapeOf(b, stroke)).toBeUndefined();
+  });
+});
+
+describe("copy and paste", () => {
+  it("pastes new shapes with new ids and on top, offset, leaving the originals alone", () => {
+    const board = createBoard(new Y.Doc());
+    const first = addShape(board, rect);
+    const second = addShape(board, { ...rect, x: 100 });
+    const copies = copyShapes(board, [first, second]);
+    const ids = pasteShapes(board, copies, 15, 25);
+
+    expect(ids).toHaveLength(2);
+    const all = readShapes(board);
+    expect(all).toHaveLength(4);
+    expect(ids).not.toContain(first);
+    expect(all.slice(2).map((s) => [s.x, s.y])).toEqual([
+      [25, 45],
+      [115, 45],
+    ]);
+    expect(all.map((s) => s.z)).toEqual([1, 2, 3, 4]);
+    expect(shapeOf(board, first)).toMatchObject({ x: 10, y: 20 });
+  });
+
+  it("copies pen points and note text as new data, so editing the copy leaves the original", () => {
+    const board = createBoard(new Y.Doc());
+    const pen = addShape(board, { type: "pen", x: 1, y: 1, w: 4, h: 4, color: "#000000", points: [0, 0, 4, 4] });
+    const sticky = addShape(board, note);
+    const [penCopy, noteCopy] = pasteShapes(board, copyShapes(board, [pen, sticky]), 10, 10);
+
+    setNoteText(board, noteCopy!, "Changed");
+    expect(shapeOf(board, sticky)?.text).toBe("Hello");
+    expect(shapeOf(board, noteCopy!)?.text).toBe("Changed");
+    expect(shapeOf(board, penCopy!)?.points).toEqual([0, 0, 4, 4]);
+    expect(shapeOf(board, penCopy!)?.points).not.toBe(shapeOf(board, pen)?.points);
+  });
+
+  it("pastes everything in one transaction, so one undo removes it all", () => {
+    const board = createBoard(new Y.Doc());
+    const first = addShape(board, rect);
+    const second = addShape(board, rect);
+    board.undo.stopCapturing();
+    const calls = vi.fn();
+    observeShapes(board, calls);
+    pasteShapes(board, copyShapes(board, [first, second]), 5, 5);
+    expect(calls).toHaveBeenCalledTimes(1);
+    board.undo.undo();
+    expect(readShapes(board)).toHaveLength(2);
+  });
+
+  it("keeps pasted shapes inside the world and respects the shape cap", () => {
+    const board = createBoard(new Y.Doc());
+    const id = addShape(board, { ...rect, x: BOARD_LIMITS.maxCoord - 40, y: -BOARD_LIMITS.maxCoord });
+    const [copy] = pasteShapes(board, copyShapes(board, [id]), 500, -500);
+    expect(shapeOf(board, copy!)).toMatchObject({ x: BOARD_LIMITS.maxCoord - 30, y: -BOARD_LIMITS.maxCoord });
+
+    const full = createBoard(new Y.Doc());
+    const raw = full.doc.getMap<Y.Map<unknown>>("shapes");
+    for (let i = 0; i < BOARD_LIMITS.maxShapes - 1; i++) raw.set(`s${i}`, new Y.Map(Object.entries({ ...rect, z: 1 })));
+    const two = [
+      { ...rect, id: "a", z: 1 },
+      { ...rect, id: "b", z: 2 },
+    ];
+    expect(pasteShapes(full, two, 1, 1)).toHaveLength(1);
+    expect(pasteShapes(full, two, 1, 1)).toHaveLength(0);
+  });
+
+  it("copyShapes skips ids that are gone and returns shapes in z order", () => {
+    const board = createBoard(new Y.Doc());
+    const a = addShape(board, rect);
+    const b = addShape(board, rect);
+    expect(copyShapes(board, [b, "gone", a]).map((s) => s.id)).toEqual([a, b]);
   });
 });
 

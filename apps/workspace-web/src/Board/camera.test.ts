@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_CAMERA,
+  adaptCamera,
   MAX_ZOOM,
   MIN_ZOOM,
   fitCamera,
@@ -122,5 +123,41 @@ describe("saved camera", () => {
     });
     expect(loadCamera("a")).toBeNull();
     expect(() => saveCamera("a", DEFAULT_CAMERA)).not.toThrow();
+  });
+});
+
+describe("adaptCamera", () => {
+  const from = { width: 1000, height: 600 };
+
+  it("fits the start view again to the new window", () => {
+    const fitted = fitCamera(from);
+    expect(adaptCamera(fitted, from, { width: 500, height: 400 })).toEqual(fitCamera({ width: 500, height: 400 }));
+  });
+
+  it("keeps the world point at the centre of the surface for a view the user moved", () => {
+    const camera: Camera = { x: 300, y: -120, zoom: 2 };
+    const to = { width: 600, height: 900 };
+    const centre = (c: Camera, size: { width: number; height: number }) => ({
+      x: c.x + size.width / 2 / c.zoom,
+      y: c.y + size.height / 2 / c.zoom,
+    });
+    const next = adaptCamera(camera, from, to);
+    expect(next.zoom).toBe(2);
+    expect(centre(next, to).x).toBeCloseTo(centre(camera, from).x, 9);
+    expect(centre(next, to).y).toBeCloseTo(centre(camera, from).y, 9);
+  });
+
+  it("keeps the content in view after a large shrink (the old top-left anchor could push it off screen)", () => {
+    const camera: Camera = { x: 0, y: 0, zoom: 2 }; // looking at the world point (250, 150) in the middle
+    const to = { width: 200, height: 100 };
+    const next = adaptCamera(camera, from, to);
+    expect(next.x + to.width / 2 / next.zoom).toBeCloseTo(250);
+    expect(next.y + to.height / 2 / next.zoom).toBeCloseTo(150);
+  });
+
+  it("changes nothing when the size is the same or the new size is empty", () => {
+    const camera: Camera = { x: 5, y: 6, zoom: 1.5 };
+    expect(adaptCamera(camera, from, from)).toBe(camera);
+    expect(adaptCamera(camera, from, { width: 0, height: 0 })).toBe(camera);
   });
 });

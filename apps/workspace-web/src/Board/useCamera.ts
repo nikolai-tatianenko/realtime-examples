@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   DEFAULT_CAMERA,
+  adaptCamera,
   INITIAL_VIEW,
   fitCamera,
   loadCamera,
@@ -32,13 +33,29 @@ export function useCamera(workspace: string, surface: RefObject<SVGSVGElement | 
   const [camera, setCamera] = useState<Camera>(DEFAULT_CAMERA);
   const [size, setSize] = useState<SurfaceSize>(INITIAL_VIEW);
   const latest = useRef<Camera>(DEFAULT_CAMERA);
+  /** The last real surface size; `null` until the first measurement. */
+  const measured = useRef<SurfaceSize | null>(null);
 
   useEffect(() => {
     const el = surface.current;
     if (!el) return;
     const measure = () => {
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) setSize({ width: r.width, height: r.height });
+      if (r.width > 0 && r.height > 0) {
+        const next = { width: r.width, height: r.height };
+        const before = measured.current;
+        measured.current = next;
+        setSize(next);
+        if (before) {
+          // The window changed size: refit the start view, or keep the centre of a view the user moved. Not saved,
+          // so a fitted view stays "fitted" for the next visit, whatever size that window has.
+          const adapted = adaptCamera(latest.current, before, next);
+          if (adapted !== latest.current) {
+            latest.current = adapted;
+            setCamera(adapted);
+          }
+        }
+      }
       return r;
     };
     const initial = loadCamera(workspace) ?? fitCamera(measure());

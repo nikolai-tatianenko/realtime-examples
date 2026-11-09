@@ -186,6 +186,49 @@ export function restoreShape(board: Board, copy: Shape): string {
   return addShape(board, copy); // addShape ignores the old id and z and assigns new ones
 }
 
+/** Copies of the given shapes as they are now, bottom to top; ids that are gone or invalid are skipped. */
+export function copyShapes(board: Board, ids: readonly string[]): Shape[] {
+  const wanted = new Set(ids);
+  return readShapes(board).filter((s) => wanted.has(s.id));
+}
+
+const clampCoord = (n: number) => Math.max(-BOARD_LIMITS.maxCoord, Math.min(BOARD_LIMITS.maxCoord, n));
+
+/**
+ * Adds copies of `shapes` moved by (`dx`, `dy`), in one transaction (one undo step), each with a new id and a new `z`
+ * on top, in the order given. Pen points and note text are written as new data. The copies stay inside the world, and
+ * the board never grows past `BOARD_LIMITS.maxShapes`: copies past the cap are dropped. Returns the new ids.
+ */
+export function pasteShapes(board: Board, shapes: readonly Shape[], dx: number, dy: number): string[] {
+  const ids: string[] = [];
+  board.doc.transact(() => {
+    for (const shape of shapes) {
+      if (board.shapes.size >= BOARD_LIMITS.maxShapes) break;
+      const { type, w, h, color, text, points } = shape; // a new id and z are assigned by addShape
+      const x0 = Math.min(shape.x, shape.x + shape.w);
+      const x1 = Math.max(shape.x, shape.x + shape.w);
+      const y0 = Math.min(shape.y, shape.y + shape.h);
+      const y1 = Math.max(shape.y, shape.y + shape.h);
+      // Shift as far as asked without pushing any edge of the box past the world.
+      const mx = Math.max(-BOARD_LIMITS.maxCoord - x0, Math.min(dx, BOARD_LIMITS.maxCoord - x1));
+      const my = Math.max(-BOARD_LIMITS.maxCoord - y0, Math.min(dy, BOARD_LIMITS.maxCoord - y1));
+      ids.push(
+        addShape(board, {
+          type,
+          x: clampCoord(shape.x + mx),
+          y: clampCoord(shape.y + my),
+          w,
+          h,
+          color,
+          ...(text !== undefined && { text }),
+          ...(points && { points: [...points] }),
+        }),
+      );
+    }
+  }, board.origin);
+  return ids;
+}
+
 /** Puts a shape above every other one. Returns false when the shape is gone. */
 export function bringToFront(board: Board, id: string): boolean {
   const shape = liveShape(board, id);

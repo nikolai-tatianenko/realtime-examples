@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { BOARD_LIMITS, type DocPeer } from "@realtime/protocol";
+import { BOARD_LIMITS, type DocPeer, type Shape } from "@realtime/protocol";
 import {
   addShape,
   createBoard,
@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { useBoard } from "./useBoard";
+import { shortcutFor } from "./shortcuts";
 
 const me: DocPeer = { name: "Ada", color: "#aa3300" };
 let board: Board;
@@ -26,7 +27,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-const setup = () => renderHook(() => useBoard(board, awareness, me));
+const setup = (zoom?: number) => renderHook(() => useBoard(board, awareness, me, zoom));
+
+/** Presses a plain key (with or without Shift) the way the view does: through the shortcut map. */
+const press = (
+  result: { current: ReturnType<typeof useBoard> },
+  key: string,
+  shift = false,
+  mods: { metaKey?: boolean; ctrlKey?: boolean } = {},
+) =>
+  result.current.handlers.onAction(
+    shortcutFor({ key, shiftKey: shift, metaKey: false, ctrlKey: false, altKey: false, ...mods })!,
+  );
 
 describe("useBoard drawing", () => {
   it("creates exactly one rectangle on pointer-up, none before", () => {
@@ -427,18 +439,18 @@ describe("useBoard selection and moving", () => {
   it("handles Delete, Backspace, Escape and arrow nudges from the keyboard", () => {
     const id = rect();
     const { result } = setup();
-    expect(result.current.handlers.onKey("Delete", false)).toBe(false); // nothing selected
+    expect(press(result, "Delete", false)).toBe(false); // nothing selected
     act(() => result.current.select(id));
-    act(() => void result.current.handlers.onKey("ArrowRight", false));
-    act(() => void result.current.handlers.onKey("ArrowDown", true));
+    act(() => void press(result, "ArrowRight", false));
+    act(() => void press(result, "ArrowDown", true));
     expect(shapeOf(id)).toMatchObject({ x: 101, y: 110 });
-    act(() => void result.current.handlers.onKey("ArrowLeft", true));
-    act(() => void result.current.handlers.onKey("ArrowUp", false));
+    act(() => void press(result, "ArrowLeft", true));
+    act(() => void press(result, "ArrowUp", false));
     expect(shapeOf(id)).toMatchObject({ x: 91, y: 109 });
-    act(() => void result.current.handlers.onKey("Escape", false));
+    act(() => void press(result, "Escape", false));
     expect(result.current.selectedId).toBeNull();
     act(() => result.current.select(id));
-    act(() => void result.current.handlers.onKey("Backspace", false));
+    act(() => void press(result, "Backspace", false));
     expect(readShapes(board)).toHaveLength(0);
   });
 
@@ -446,10 +458,10 @@ describe("useBoard selection and moving", () => {
     const id = rect({ x: 0, y: 0 });
     const { result } = setup();
     act(() => result.current.select(id));
-    act(() => void result.current.handlers.onKey("ArrowLeft", true));
+    act(() => void press(result, "ArrowLeft", true));
     expect(shapeOf(id).x).toBe(-10);
     lockedByGrace(id);
-    act(() => void result.current.handlers.onKey("ArrowRight", false));
+    act(() => void press(result, "ArrowRight", false));
     expect(shapeOf(id).x).toBe(-10);
   });
 
@@ -751,7 +763,7 @@ describe("useBoard conflicts and history", () => {
     const id = rect();
     const { result } = setup();
     dragAway(result);
-    act(() => void result.current.handlers.onKey("ArrowRight", false));
+    act(() => void press(result, "ArrowRight", false));
     expect(shapeOf(id).x).toBe(201);
     act(() => void vi.advanceTimersByTime(2_000));
     expect(result.current.notices).toEqual([]);
@@ -870,5 +882,275 @@ describe("useBoard conflicts and history", () => {
     act(() => result.current.history.undo());
     expect(readShapes(board)).toHaveLength(0);
     expect(result.current.history.canUndo).toBe(false);
+  });
+});
+
+describe("useBoard shortcuts, redo, duplicate, copy and paste", () => {
+  const rect = (over: Partial<Parameters<typeof addShape>[1]> = {}) =>
+    addShape(board, { type: "rect", x: 100, y: 100, w: 200, h: 100, color: "#112233", ...over });
+  const shapeOf = (id: string) => readShapes(board).find((s) => s.id === id)!;
+  const mod = { metaKey: true };
+  const replica = () => {
+    const theirs = createBoard(new Y.Doc());
+    Y.applyUpdate(theirs.doc, Y.encodeStateAsUpdate(board.doc), "remote");
+    const fromThem = () => act(() => Y.applyUpdate(board.doc, Y.encodeStateAsUpdate(theirs.doc), "remote"));
+    const toThem = () => Y.applyUpdate(theirs.doc, Y.encodeStateAsUpdate(board.doc), "remote");
+    return { theirs, fromThem, toThem };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(4_000_000);
+  });
+
+  it("picks a tool from its key and returns to select on Escape, even with nothing selected", () => {
+    const { result } = setup();
+    act(() => void press(result, "r"));
+    expect(result.current.tool).toBe("rect");
+    act(() => void press(result, "P"));
+    expect(result.current.tool).toBe("pen");
+    let used = false;
+    act(() => void (used = press(result, "Escape")));
+    expect(used).toBe(true);
+    expect(result.current.tool).toBe("select");
+    act(() => void (used = press(result, "Escape")));
+    expect(used).toBe(false);
+  });
+
+  it("redoes my own undone change through redo(), and the buttons' history agrees", () => {
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing();
+    act(() => void updateShape(board, id, { x: 300 }));
+    act(() => result.current.history.undo());
+    expect(shapeOf(id).x).toBe(100);
+    act(() => result.current.redo());
+    expect(shapeOf(id).x).toBe(300);
+    expect(result.current.history).toMatchObject({ canUndo: true, canRedo: false });
+  });
+
+  it("redo never re-applies someone else's change and never resurrects a shape they deleted", () => {
+    const mine = rect();
+    const other = rect({ x: 600 });
+    board.undo.clear();
+    const { theirs, fromThem, toThem } = replica();
+    const { result } = setup();
+    act(() => void updateShape(board, mine, { x: 300 }));
+    board.undo.stopCapturing();
+    act(() => void result.current.history.undo());
+    toThem();
+    updateShape(theirs, other, { x: 700 }); // their move, never part of my history
+    deleteShape(theirs, mine); // and they delete the shape I just undid a move on
+    fromThem();
+    act(() => void result.current.history.redo());
+    expect(readShapes(board).map((s) => s.id)).toEqual([other]);
+    expect(shapeOf(other).x).toBe(700);
+  });
+
+  it("duplicates the selection offset, on top, with a new id, selects the copy and undoes in one step", () => {
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing();
+    act(() => result.current.select(id));
+    act(() => void press(result, "d", false, mod));
+    const shapes = readShapes(board);
+    expect(shapes).toHaveLength(2);
+    const copy = shapes[1]!;
+    expect(copy.id).not.toBe(id);
+    expect(copy).toMatchObject({ x: 120, y: 120, w: 200, h: 100, color: "#112233", z: shapeOf(id).z + 1 });
+    expect(result.current.selectedId).toBe(copy.id);
+    act(() => result.current.history.undo());
+    expect(readShapes(board)).toHaveLength(1);
+  });
+
+  it("duplicates nothing when nothing is selected", () => {
+    rect();
+    const { result } = setup();
+    expect(press(result, "d", false, mod)).toBe(false);
+    expect(readShapes(board)).toHaveLength(1);
+  });
+
+  it("copies a pen stroke and a note and pastes them as new data at the pointer", () => {
+    const pen = addShape(board, {
+      type: "pen",
+      x: 100,
+      y: 100,
+      w: 40,
+      h: 40,
+      color: "#000000",
+      points: [0, 0, 40, 40],
+    });
+    const sticky = addShape(board, { type: "note", x: 200, y: 100, w: 240, h: 140, color: "#aa3300", text: "Hi" });
+    board.undo.clear();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerMove({ x: 1000, y: 500 }));
+    act(() => void result.current.copy([pen, sticky]));
+    act(() => void press(result, "v", false, mod));
+    const all = readShapes(board);
+    expect(all).toHaveLength(4);
+    const [penCopy, noteCopy] = all.slice(2) as [Shape, Shape];
+    // the top-left of the copied group lands on the pointer
+    expect([penCopy.x, penCopy.y]).toEqual([1000, 500]);
+    expect([noteCopy.x, noteCopy.y]).toEqual([1100, 500]);
+    expect(penCopy.points).toEqual([0, 0, 40, 40]);
+    expect(noteCopy.text).toBe("Hi");
+    expect(new Set(all.map((s) => s.id)).size).toBe(4);
+    expect(all.map((s) => s.z)).toEqual([1, 2, 3, 4]);
+    expect(result.current.selectedId).toBe(noteCopy.id);
+    // the copy is its own data
+    board.undo.stopCapturing();
+    act(() => result.current.setNoteText(noteCopy.id, "Changed"));
+    expect(shapeOf(sticky).text).toBe("Hi");
+    act(() => result.current.history.undo()); // the text edit
+    act(() => result.current.history.undo()); // the whole paste
+    expect(readShapes(board)).toHaveLength(2);
+  });
+
+  it("pastes the same copy again at the same pointer a little further along, so copies do not hide each other", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerMove({ x: 50, y: 60 }));
+    act(() => void result.current.copy([id]));
+    act(() => void press(result, "v", false, mod));
+    act(() => void press(result, "v", false, mod));
+    const [, first, second] = readShapes(board);
+    expect([first!.x, first!.y]).toEqual([50, 60]);
+    expect([second!.x, second!.y]).toEqual([70, 80]);
+  });
+
+  it("pastes beside the original when the pointer has never been on the board, and nothing when the clipboard is empty", () => {
+    const id = rect();
+    const { result } = setup();
+    expect(press(result, "v", false, mod)).toBe(false);
+    act(() => void result.current.copy([id]));
+    act(() => void press(result, "v", false, mod));
+    expect(readShapes(board)[1]).toMatchObject({ x: 120, y: 120 });
+  });
+
+  it("copy keeps working after the original is deleted", () => {
+    const id = rect();
+    const { result } = setup();
+    act(() => result.current.select(id));
+    expect(press(result, "c", false, mod)).toBe(true);
+    act(() => void press(result, "Delete"));
+    expect(readShapes(board)).toHaveLength(0);
+    act(() => void press(result, "v", false, mod));
+    expect(readShapes(board)).toHaveLength(1);
+  });
+
+  it("makes a burst of nudges one undo step, apart from an edit before a pause, and writes only x and y", () => {
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing();
+    act(() => void updateShape(board, id, { color: "#445566" }));
+    board.undo.stopCapturing(); // a pause (Yjs reads the real clock, which fake timers do not move)
+    act(() => result.current.select(id));
+    for (let i = 0; i < 5; i++) {
+      act(() => void press(result, "ArrowRight"));
+      act(() => void vi.advanceTimersByTime(30));
+    }
+    act(() => void press(result, "ArrowDown", true));
+    expect(shapeOf(id)).toMatchObject({ x: 105, y: 110, color: "#445566" });
+    act(() => result.current.history.undo());
+    expect(shapeOf(id)).toMatchObject({ x: 100, y: 100, color: "#445566" });
+    act(() => result.current.history.undo());
+    expect(shapeOf(id).color).toBe("#112233");
+  });
+
+  it("makes a nudge after a pause a new undo step", () => {
+    const id = rect();
+    const { result } = setup();
+    board.undo.stopCapturing();
+    act(() => result.current.select(id));
+    act(() => void press(result, "ArrowRight"));
+    board.undo.stopCapturing();
+    act(() => void press(result, "ArrowRight"));
+    act(() => result.current.history.undo());
+    expect(shapeOf(id).x).toBe(101);
+  });
+
+  it("a nudge keeps a remote recolour made between two nudges", () => {
+    const id = rect();
+    const { theirs, fromThem, toThem } = replica();
+    const { result } = setup();
+    act(() => result.current.select(id));
+    act(() => void press(result, "ArrowRight"));
+    toThem();
+    updateShape(theirs, id, { color: "#abcdef" });
+    fromThem();
+    act(() => void press(result, "ArrowRight"));
+    expect(shapeOf(id)).toMatchObject({ x: 102, color: "#abcdef" });
+  });
+
+  it("Tab and Shift+Tab walk the selection through the shapes in z order, and release focus past the ends", () => {
+    const a = rect();
+    const b = rect({ x: 400 });
+    const c = rect({ x: 700 });
+    const { result } = setup();
+    let used = false;
+    act(() => void (used = press(result, "Tab", true))); // nothing selected: Shift+Tab leaves
+    expect(used).toBe(false);
+    act(() => void (used = press(result, "Tab")));
+    expect(used).toBe(true);
+    expect(result.current.selectedId).toBe(a);
+    act(() => void press(result, "Tab"));
+    act(() => void press(result, "Tab"));
+    expect(result.current.selectedId).toBe(c);
+    act(() => void press(result, "Tab", true));
+    expect(result.current.selectedId).toBe(b);
+    act(() => void press(result, "Tab"));
+    act(() => void (used = press(result, "Tab")));
+    expect(used).toBe(false);
+    expect(result.current.selectedId).toBe(c); // kept: the shape actions below the board stay reachable
+    act(() => void (used = press(result, "Escape")));
+    expect(result.current.selectedId).toBeNull();
+  });
+
+  it("does not cycle the selection while a drawing tool is held", () => {
+    rect();
+    const { result } = setup();
+    act(() => result.current.setTool("rect"));
+    expect(press(result, "Tab")).toBe(false);
+    expect(result.current.selectedId).toBeNull();
+  });
+
+  it("starts a drag after 3 screen pixels, which is fewer world units when zoomed in and more when zoomed out", () => {
+    const id = rect();
+    const zoomedIn = setup(4);
+    act(() => zoomedIn.result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => zoomedIn.result.current.handlers.onPointerMove({ x: 150.7, y: 150 })); // 2.8 px
+    expect(shapeOf(id).x).toBe(100);
+    act(() => zoomedIn.result.current.handlers.onPointerMove({ x: 150.8, y: 150 })); // 3.2 px
+    expect(shapeOf(id).x).toBeCloseTo(100.8);
+    act(() => zoomedIn.result.current.handlers.onPointerUp({ x: 150.8, y: 150 }));
+    zoomedIn.unmount();
+
+    const zoomedOut = setup(0.25);
+    act(() => zoomedOut.result.current.handlers.onPointerDown({ x: 150, y: 150 }));
+    act(() => zoomedOut.result.current.handlers.onPointerMove({ x: 160, y: 150 })); // 10 world units = 2.5 px
+    expect(shapeOf(id).x).toBeCloseTo(100.8);
+    act(() => zoomedOut.result.current.handlers.onPointerMove({ x: 162, y: 150 })); // 12 world units = 3 px
+    expect(shapeOf(id).x).toBeCloseTo(112.8);
+  });
+
+  it("draws a shape only when the drag is 3 screen pixels, not 3 world units, at the current zoom", () => {
+    const zoomedOut = setup(0.25);
+    act(() => zoomedOut.result.current.setTool("rect"));
+    act(() => zoomedOut.result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => zoomedOut.result.current.handlers.onPointerUp({ x: 10, y: 0 })); // 10 units = 2.5 px: a click
+    expect(readShapes(board)).toHaveLength(0);
+    act(() => zoomedOut.result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => zoomedOut.result.current.handlers.onPointerUp({ x: 12, y: 0 }));
+    expect(readShapes(board)).toHaveLength(1);
+    zoomedOut.unmount();
+
+    const zoomedIn = setup(4);
+    act(() => zoomedIn.result.current.setTool("rect"));
+    act(() => zoomedIn.result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => zoomedIn.result.current.handlers.onPointerUp({ x: 0.7, y: 0 })); // 2.8 px
+    expect(readShapes(board)).toHaveLength(1);
+    act(() => zoomedIn.result.current.handlers.onPointerDown({ x: 0, y: 0 }));
+    act(() => zoomedIn.result.current.handlers.onPointerUp({ x: 0.8, y: 0 }));
+    expect(readShapes(board)).toHaveLength(2);
   });
 });

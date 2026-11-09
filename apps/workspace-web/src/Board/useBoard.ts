@@ -3,8 +3,10 @@ import { awarenessStateSchema, type DocPeer, type Shape, type Tool } from "@real
 import {
   addShape,
   bringToFront,
+  copyShapes,
   deleteShape,
   observeShapes,
+  pasteShapes,
   readShapes,
   setNoteText,
   splitStroke,
@@ -26,6 +28,7 @@ import {
   type HandleId,
   type Point,
 } from "./geometry";
+import { cycleSelection, type ShortcutAction } from "./shortcuts";
 import { useNotices, type LocalActivity, type WrittenPosition } from "./useNotices";
 import { useSelection } from "./useSelection";
 
@@ -64,12 +67,16 @@ export interface BoardHandlers {
   onPointerLeave(): void;
   /** The browser took the gesture over, capture was lost or the window blurred: drop the drag, commit nothing. */
   onPointerCancel(): void;
-  /** A key press on the board (not in a text field). Returns true when the key was used. */
-  onKey(key: string, shift: boolean): boolean;
+  /** A shortcut from the key map (never sent from a text field). Returns true when it did something. */
+  onAction(action: ShortcutAction): boolean;
 }
 
-/** Smallest drag, in world units, that counts as drawing a shape rather than a click. */
-const MIN_DRAG = 3;
+/** Smallest drag, in screen pixels, that counts as drawing or moving a shape rather than a click. */
+const MIN_DRAG_PX = 3;
+/** How far a duplicate, or a paste with no pointer position, lands from the original, in world units. */
+const COPY_OFFSET = 20;
+/** How far each repeated paste at the same spot moves, so the copies do not hide each other. */
+const PASTE_STEP = 20;
 /** At most 30 pointer updates per second (rounded up so a 1 s window never holds 31). */
 const POINTER_INTERVAL_MS = Math.ceil(1000 / 30);
 /** Live move and resize writes go out at most this often; the last one always lands. */
@@ -95,8 +102,9 @@ function draftFor(kind: "rect" | "ellipse" | "arrow", a: Point, b: Point, color:
  * @param board The shared board.
  * @param awareness Used to publish this user's pointer and tool and to read other people's pointers.
  * @param me The local user; their colour is the colour of what they draw.
+ * @param zoom The camera zoom: a drag must travel 3 screen pixels, which is `3 / zoom` world units.
  */
-export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
+export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom = 1) {
   const [shapes, setShapes] = useState<Shape[]>(() => readShapes(board));
   const [tool, setToolState] = useState<Tool>("select");
   const [draftStroke, setDraftStroke] = useState<number[] | null>(null);
@@ -112,7 +120,15 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   const savedCaptureTimeout = useRef(0);
   const shapesRef = useRef(shapes);
   shapesRef.current = shapes;
-  const [history, setHistory] = useState({ canUndo: false, canRedo: false });
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  /** Copied shapes, kept in memory only (never in storage or the shared document). */
+  const clipboard = useRef<Shape[]>([]);
+  /** The last pointer position in world units, where Paste lands; `null` before the pointer has been on the board. */
+  const lastPointer = useRef<Point | null>(null);
+  /** The previous paste, so pasting again at the same spot steps along. */
+  const lastPaste = useRef<{ at: Point; count: number } | null>(null);
+  const [historyState, setHistory] = useState({ canUndo: false, canRedo: false });
   // What the user is doing, read lazily by the notices. `useNotices` is called before `useSelection` and before the
   // gesture observer below, so its remote-delete check runs first, while the deleted shape is still selected/dragged.
   const latest = useRef<{ selectedId: string | null; editingId: string | null; select(id: string | null): void }>({
@@ -178,6 +194,7 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   }, [awareness]);
   const publishPointer = useCallback(
     (p: Point) => {
+      lastPointer.current = p;
       pending.current = p;
       if (timer.current) return;
       const wait = POINTER_INTERVAL_MS - (Date.now() - lastSent.current);
@@ -337,7 +354,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
   const onPointerMove = (p: Point) => {
     publishPointer(p);
     const c = candidate.current;
-    if (c && (Math.abs(p.x - c.start.x) >= MIN_DRAG || Math.abs(p.y - c.start.y) >= MIN_DRAG)) {
+    const minDrag = MIN_DRAG_PX / zoomRef.current;
+    if (c && (Math.abs(p.x - c.start.x) >= minDrag || Math.abs(p.y - c.start.y) >= minDrag)) {
       candidate.current = null;
       startGesture(c);
     }
@@ -417,7 +435,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
       }, board.origin);
     } else {
       const draft = draftFor(d.kind, d.start, p, me.color);
-      if (Math.abs(p.x - d.start.x) >= MIN_DRAG || Math.abs(p.y - d.start.y) >= MIN_DRAG) addShape(board, draft);
+      const minDrag = MIN_DRAG_PX / zoomRef.current;
+      if (Math.abs(p.x - d.start.x) >= minDrag || Math.abs(p.y - d.start.y) >= minDrag) addShape(board, draft);
     }
   };
 
@@ -440,24 +459,114 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     awareness.setLocalStateField("pointer", null);
   };
 
+  const history = {
+    ...historyState,
+    // Not while a drag is running: the gesture owns the shape until the pointer is released.
+    undo: () => void (!gesture.current && board.undo.undo()),
+    redo: () => void (!gesture.current && board.undo.redo()),
+  };
+
   const deleteSelected = () => {
     if (!selectedId) return;
     deleteShape(board, selectedId);
     select(null);
   };
 
-  const onKey = (key: string, shift: boolean): boolean => {
-    if (!selectedId) return false;
-    if (key === "Escape") select(null);
-    else if (key === "Delete" || key === "Backspace") deleteSelected();
-    else if (key.startsWith("Arrow")) {
-      const step = shift ? 10 : 1;
-      const dx = key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0;
-      const dy = key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0;
-      const shape = shapesRef.current.find((s) => s.id === selectedId);
-      if (shape && !lockedByOther(shape.id)) updateShape(board, shape.id, moveShapePatch(shape, dx, dy));
-    } else return false;
+  const copy = (ids: readonly string[]) => {
+    const copies = copyShapes(board, ids);
+    if (copies.length > 0) {
+      clipboard.current = copies;
+      lastPaste.current = null;
+    }
+  };
+
+  /** Adds copies of `shapes` moved by (`dx`,`dy`), selects the topmost copy and returns the new ids. */
+  const placeCopies = (shapes: Shape[], dx: number, dy: number) => {
+    const ids = pasteShapes(board, shapes, dx, dy);
+    const last = ids[ids.length - 1];
+    if (last) select(last);
+    return ids;
+  };
+
+  const duplicate = (ids: readonly string[]) => {
+    const copies = copyShapes(board, ids);
+    if (copies.length > 0) placeCopies(copies, COPY_OFFSET, COPY_OFFSET);
+  };
+
+  const paste = () => {
+    const shapes = clipboard.current;
+    if (shapes.length === 0) return false;
+    const at = lastPointer.current;
+    if (!at) {
+      placeCopies(shapes, COPY_OFFSET, COPY_OFFSET);
+      return true;
+    }
+    // The top-left corner of the copied group lands on the pointer.
+    const left = Math.min(...shapes.map((s) => Math.min(s.x, s.x + s.w)));
+    const top = Math.min(...shapes.map((s) => Math.min(s.y, s.y + s.h)));
+    const prev = lastPaste.current;
+    const count = prev && prev.at.x === at.x && prev.at.y === at.y ? prev.count + 1 : 0;
+    lastPaste.current = { at, count };
+    placeCopies(shapes, at.x - left + count * PASTE_STEP, at.y - top + count * PASTE_STEP);
     return true;
+  };
+
+  /**
+   * Moves shapes by (`dx`,`dy`), writing only `x` and `y` so a concurrent recolour or resize still merges. Nudges less
+   * than 500 ms apart (a held key, or quick taps) are one burst: the undo manager merges them into one step, and a
+   * pause starts a new one. Shapes another person is dragging are left alone.
+   */
+  const nudge = (ids: readonly string[], dx: number, dy: number) => {
+    const targets = shapesRef.current.filter((s) => ids.includes(s.id) && !lockedByOther(s.id));
+    if (targets.length === 0) return;
+    board.doc.transact(() => {
+      for (const shape of targets) updateShape(board, shape.id, moveShapePatch(shape, dx, dy));
+    }, board.origin);
+  };
+
+  const onAction = (action: ShortcutAction): boolean => {
+    switch (action.type) {
+      case "tool":
+        setTool(action.tool);
+        return true;
+      case "undo": // the view calls `history` directly; these two are not board actions
+      case "redo":
+        return false;
+      case "escape": {
+        if (!selectedId && tool === "select") return false;
+        if (selectedId) select(null);
+        if (tool !== "select") setTool("select");
+        return true;
+      }
+      case "delete":
+        if (!selectedId) return false;
+        deleteSelected();
+        return true;
+      case "nudge":
+        if (!selectedId) return false;
+        nudge([selectedId], action.dx, action.dy);
+        return true;
+      case "duplicate":
+        if (!selectedId) return false;
+        duplicate([selectedId]);
+        return true;
+      case "copy":
+        if (!selectedId) return false;
+        copy([selectedId]);
+        return true;
+      case "paste":
+        return paste();
+      case "cycle": {
+        if (tool !== "select") return false;
+        const next = cycleSelection(
+          shapesRef.current.map((s) => s.id),
+          selectedId,
+          action.step,
+        );
+        if (next.id !== selectedId) select(next.id);
+        return next.handled;
+      }
+    }
   };
 
   return {
@@ -499,19 +608,19 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
     dismissNotice: notices.dismiss,
     restoreNotice: notices.restore,
     /** Undo and redo of this user's own changes only; `canUndo` / `canRedo` follow the undo manager. */
-    history: {
-      ...history,
-      // Not while a drag is running: the gesture owns the shape until the pointer is released.
-      undo: () => void (!gesture.current && board.undo.undo()),
-      redo: () => void (!gesture.current && board.undo.redo()),
-    },
+    history,
+    redo: history.redo,
+    duplicate,
+    copy,
+    paste,
+    nudge,
     handlers: {
       onPointerDown,
       onPointerMove,
       onPointerUp,
       onPointerLeave,
       onPointerCancel,
-      onKey,
+      onAction,
     } satisfies BoardHandlers,
   };
 }
