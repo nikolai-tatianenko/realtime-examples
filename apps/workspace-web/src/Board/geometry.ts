@@ -1,10 +1,10 @@
-import type { Shape } from "@realtime/protocol";
+import { BOARD_LIMITS, type Shape } from "@realtime/protocol";
 
-/** The board is a fixed SVG `viewBox` of this size; there is no zoom or pan. */
-export const BOARD_WIDTH = 1600;
-export const BOARD_HEIGHT = 1000;
+/** The world is unbounded for the user; shapes are kept within the limit the protocol accepts. */
+export const WORLD_MIN = -BOARD_LIMITS.maxCoord;
+export const WORLD_MAX = BOARD_LIMITS.maxCoord;
 
-/** A point in board coordinates. */
+/** A point in world coordinates. */
 export interface Point {
   x: number;
   y: number;
@@ -23,20 +23,7 @@ export function normalizeRect(a: Point, b: Point): Rect {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
 }
 
-/** Maps a pointer position on the rendered SVG into board space. A zero-size element maps to the origin. */
-export function clientToBoard(
-  rect: Pick<DOMRect, "left" | "top" | "width" | "height">,
-  clientX: number,
-  clientY: number,
-): Point {
-  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
-  return {
-    x: ((clientX - rect.left) / rect.width) * BOARD_WIDTH,
-    y: ((clientY - rect.top) / rect.height) * BOARD_HEIGHT,
-  };
-}
-
-/** Slack around a shape, in board units, so thin lines and dots are easy to hit. */
+/** Slack around a shape, in world units, so thin lines and dots are easy to hit. */
 const HIT_SLACK = 6;
 
 /** The id of the topmost shape (highest `z`) whose bounds contain the point, or `null` on empty space. */
@@ -70,7 +57,7 @@ export function strokeToShape(points: number[]): Required<Pick<Shape, "points">>
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY, points: relative };
 }
 
-/** Smallest width or height, in board units, a resize may produce. */
+/** Smallest width or height, in world units, a resize may produce. */
 export const MIN_SIZE = 10;
 
 /** The eight resize handles, named by compass direction: the corner or edge they sit on. */
@@ -81,28 +68,28 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 
 /**
  * The rectangle after dragging `handle` to `p`. The side or corner opposite the handle stays where it is, the size
- * never drops below `MIN_SIZE` and the result stays inside the board.
+ * never drops below `MIN_SIZE` and the result stays inside the world limits.
  */
 export function resizeRect(r: Rect, handle: HandleId, p: Point): Rect {
   let left = r.x;
   let right = r.x + r.w;
   let top = r.y;
   let bottom = r.y + r.h;
-  if (handle.includes("w")) left = clamp(p.x, 0, right - MIN_SIZE);
-  if (handle.includes("e")) right = clamp(p.x, left + MIN_SIZE, BOARD_WIDTH);
-  if (handle.includes("n")) top = clamp(p.y, 0, bottom - MIN_SIZE);
-  if (handle.includes("s")) bottom = clamp(p.y, top + MIN_SIZE, BOARD_HEIGHT);
+  if (handle.includes("w")) left = clamp(p.x, WORLD_MIN, right - MIN_SIZE);
+  if (handle.includes("e")) right = clamp(p.x, left + MIN_SIZE, WORLD_MAX);
+  if (handle.includes("n")) top = clamp(p.y, WORLD_MIN, bottom - MIN_SIZE);
+  if (handle.includes("s")) bottom = clamp(p.y, top + MIN_SIZE, WORLD_MAX);
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
 type Box = Pick<Shape, "x" | "y" | "w" | "h">;
 
-/** The `x`,`y` patch that moves a shape by (`dx`,`dy`) and keeps its whole box (also an arrow's) on the board. */
+/** The `x`,`y` patch that moves a shape by (`dx`,`dy`) and keeps its whole box (also an arrow's) inside the world limits. */
 export function moveShapePatch(s: Box, dx: number, dy: number): { x: number; y: number } {
   const r = normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
   return {
-    x: s.x + clamp(dx, -r.x, BOARD_WIDTH - r.x - r.w),
-    y: s.y + clamp(dy, -r.y, BOARD_HEIGHT - r.y - r.h),
+    x: s.x + clamp(dx, WORLD_MIN - r.x, WORLD_MAX - r.x - r.w),
+    y: s.y + clamp(dy, WORLD_MIN - r.y, WORLD_MAX - r.y - r.h),
   };
 }
 

@@ -42,7 +42,7 @@ Open **<http://localhost:3200/lab>** (the gallery links to it). It shows one dem
 | `collab-editor`                             | the Tiptap + Yjs editor setup shared by `doc-web` and `workspace-web`: peers, safe caret rendering                          |
 | `e2e/` (Playwright)                         | two and three real browsers against a production build: every whiteboard conflict rule, presence, axe, keyboard             |
 
-`pnpm e2e` needs Chromium once (`pnpm exec playwright install chromium`). It starts its own sync server in the test runner (temporary data directory, raised per-address limits because every browser shares one address), builds `workspace-web` into `.next-e2e` with a test-only hook, serves it with `next start` on a free port and runs 23 tests in about 30 seconds. It never touches your development data or your `.next` build. Any browser console error fails a test unless that test declares it with a reason; failures keep a trace and a screenshot in `test-results/`.
+`pnpm e2e` needs Chromium once (`pnpm exec playwright install chromium`). It starts its own sync server in the test runner (temporary data directory, raised per-address limits because every browser shares one address), builds `workspace-web` into `.next-e2e` with a test-only hook, serves it with `next start` on a free port and runs 24 tests in about 30 seconds. It never touches your development data or your `.next` build. Any browser console error fails a test unless that test declares it with a reason; failures keep a trace and a screenshot in `test-results/`.
 
 ## The systems
 
@@ -111,6 +111,7 @@ The full rules, the alternatives (a server-enforced lock, last-write-wins, tldra
 - **The deleted notice says "Someone"**: a remote change carries no identity until sockets are authenticated.
 - **End-to-end races are forced by disconnecting one browser's provider**, so after the reconnect the two writes arrive one after the other. The e2e tests prove the lock outlines, the shared end position and the notices in real browsers; truly simultaneous writes are covered by the unit tests in `packages/whiteboard`.
 - **Killing the e2e runner with SIGKILL can leave its `next start` process running.** A normal exit, a failure or Ctrl+C cleans it up through an exit hook; nothing can run on SIGKILL.
+- **The board camera (pan and zoom) is local view state.** It is kept in `localStorage` per workspace (inside try/catch) and never written to the document, so nobody else's view moves. The wheel handler is a native non-passive listener because React's `onWheel` is passive and cannot stop the page scrolling under a pinch or Ctrl+wheel zoom.
 
 ## Architecture decisions
 
@@ -142,7 +143,7 @@ Open two browser windows on <http://localhost:5173> (chat), <http://localhost:30
 | Command                             | What it does                               |
 | ----------------------------------- | ------------------------------------------ |
 | `pnpm test`                         | 491 unit + integration tests, all packages |
-| `pnpm e2e`                          | 23 Playwright tests, two or three browsers |
+| `pnpm e2e`                          | 24 Playwright tests, two or three browsers |
 | `pnpm typecheck` · `pnpm lint`      | static gates                               |
 | `pnpm build`                        | Vite build + `next build`                  |
 | `pnpm format` · `pnpm format:check` | Prettier                                   |

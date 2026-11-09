@@ -14,8 +14,8 @@ import {
 } from "@realtime/whiteboard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  BOARD_HEIGHT,
-  BOARD_WIDTH,
+  WORLD_MAX,
+  WORLD_MIN,
   changedKeys,
   hitTest,
   moveShapePatch,
@@ -55,7 +55,7 @@ export interface PeerSelection {
   color: string;
 }
 
-/** Pointer handlers in board coordinates; the view converts from client pixels. */
+/** Pointer handlers in world coordinates; the view converts from client pixels. */
 export interface BoardHandlers {
   /** `handle` is the resize handle under the pointer, when there is one. */
   onPointerDown(p: Point, handle?: HandleId): void;
@@ -68,7 +68,7 @@ export interface BoardHandlers {
   onKey(key: string, shift: boolean): boolean;
 }
 
-/** Smallest drag, in board units, that counts as drawing a shape rather than a click. */
+/** Smallest drag, in world units, that counts as drawing a shape rather than a click. */
 const MIN_DRAG = 3;
 /** At most 30 pointer updates per second (rounded up so a 1 s window never holds 31). */
 const POINTER_INTERVAL_MS = Math.ceil(1000 / 30);
@@ -399,8 +399,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer) {
         setEditingNoteId(existing.id);
         return;
       }
-      const x = Math.max(0, Math.min(p.x, BOARD_WIDTH - NOTE_SIZE.w));
-      const y = Math.max(0, Math.min(p.y, BOARD_HEIGHT - NOTE_SIZE.h));
+      const x = Math.max(WORLD_MIN, Math.min(p.x, WORLD_MAX - NOTE_SIZE.w));
+      const y = Math.max(WORLD_MIN, Math.min(p.y, WORLD_MAX - NOTE_SIZE.h));
       setEditingNoteId(addShape(board, { type: "note", x, y, ...NOTE_SIZE, color: me.color, text: "" }));
       return;
     }

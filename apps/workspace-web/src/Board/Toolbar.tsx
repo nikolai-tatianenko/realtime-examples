@@ -61,3 +61,34 @@ export function Toolbar({ tool, onToolChange }: ToolbarProps) {
     </div>
   );
 }
+
+/** Props for {@link ZoomControls}. */
+export interface ZoomControlsProps {
+  /** The camera zoom (1 is 100%). */
+  zoom: number;
+  onZoomIn(): void;
+  onZoomOut(): void;
+  /** Shows the whole initial board again. */
+  onReset(): void;
+}
+
+/** The zoom percentage with zoom out, zoom in and "Reset view" buttons. */
+export function ZoomControls({ zoom, onZoomIn, onZoomOut, onReset }: ZoomControlsProps) {
+  const percent = Math.round(zoom * 100);
+  return (
+    <div role="group" aria-label={copy.viewLabel} className="toolbar" data-test-id="zoom-toolbar">
+      <button type="button" className="tool" data-test-id="zoom-out" aria-label={copy.zoomOut} onClick={onZoomOut}>
+        <span aria-hidden="true">&minus;</span>
+      </button>
+      <span className="zoom-level" role="status" aria-label={copy.zoomLevel(percent)} data-test-id="zoom-level">
+        {percent}%
+      </span>
+      <button type="button" className="tool" data-test-id="zoom-in" aria-label={copy.zoomIn} onClick={onZoomIn}>
+        <span aria-hidden="true">+</span>
+      </button>
+      <button type="button" className="tool" data-test-id="reset-view" onClick={onReset}>
+        {copy.resetView}
+      </button>
+    </div>
+  );
+}

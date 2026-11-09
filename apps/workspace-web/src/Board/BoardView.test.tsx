@@ -1,13 +1,13 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { DocPeer, Shape } from "@realtime/protocol";
 import { addShape, createBoard, deleteShape, readShapes, updateShape } from "@realtime/whiteboard";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { BoardArea } from "./BoardArea";
 import { BoardView, type BoardViewProps } from "./BoardView";
-import { BOARD_HEIGHT, BOARD_WIDTH } from "./geometry";
+import { DEFAULT_CAMERA, INITIAL_VIEW } from "./camera";
 import { Notices } from "./Notices";
 
 const normalizeRectCalls = vi.hoisted(() => ({ xs: [] as number[] }));
@@ -43,6 +43,9 @@ const base: BoardViewProps = {
   },
   selectedId: null,
   locks: {},
+  camera: DEFAULT_CAMERA,
+  size: INITIAL_VIEW,
+  cameraActions: { panBy: noop, zoomAt: noop, zoomBy: noop, reset: noop },
   actions: { setColor: noop, bringToFront: noop, deleteSelected: noop },
   history: { canUndo: true, canRedo: true, undo: noop, redo: noop },
   onToolChange: noop,
@@ -348,6 +351,10 @@ describe("selection UI", () => {
     expect(screen.getByTestId("undo")).toHaveFocus();
     await userEvent.tab();
     expect(screen.getByTestId("redo")).toHaveFocus();
+    for (const id of ["zoom-out", "zoom-in", "reset-view"]) {
+      await userEvent.tab();
+      expect(screen.getByTestId(id)).toHaveFocus();
+    }
     await userEvent.tab();
     expect(screen.getByTestId("board-surface")).toHaveFocus(); // the shape actions sit below the board
     await userEvent.tab();
@@ -567,7 +574,16 @@ describe("Notices and history in the board area", () => {
     const surface = screen.getByTestId("board-surface");
     // jsdom has no layout: make the surface 1:1 with board units so client coordinates are board coordinates.
     surface.getBoundingClientRect = () =>
-      ({ left: 0, top: 0, width: BOARD_WIDTH, height: BOARD_HEIGHT, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
+      ({
+        left: 0,
+        top: 0,
+        width: INITIAL_VIEW.width,
+        height: INITIAL_VIEW.height,
+        right: 0,
+        bottom: 0,
+        x: 0,
+        y: 0,
+      }) as DOMRect;
     const sync = (from: typeof mine, to: typeof mine) =>
       act(() => Y.applyUpdate(to.doc, Y.encodeStateAsUpdate(from.doc), "remote"));
     const click = (x: number, y: number) => {
@@ -644,5 +660,211 @@ describe("Notices and history in the board area", () => {
     ).toEqual(["ellipse", "rect"]);
     await userEvent.keyboard("{Control>}z{/Control}");
     expect(readShapes(mine).map((x) => x.type)).toEqual(["ellipse"]);
+  });
+});
+
+describe("Camera in the board view", () => {
+  const rect1to1 = { left: 0, top: 0, width: 1600, height: 1000, right: 0, bottom: 0, x: 0, y: 0 } as DOMRect;
+  const fire = (el: Element, type: string, init: PointerEventInit & { clientX: number; clientY: number }) =>
+    act(() => void el.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, ...init })));
+
+  it("hands the handlers world coordinates, not client pixels", () => {
+    const onPointerDown = vi.fn();
+    render(<BoardView {...base} camera={{ x: 100, y: 50, zoom: 2 }} handlers={{ ...base.handlers, onPointerDown }} />);
+    const surface = screen.getByTestId("board-surface");
+    surface.getBoundingClientRect = () => rect1to1;
+    fire(surface, "pointerdown", { clientX: 200, clientY: 100 });
+    expect(onPointerDown).toHaveBeenCalledWith({ x: 200, y: 100 }, undefined);
+  });
+
+  it("draws the same shape and selection outline at the same world position for two different cameras", () => {
+    const props = {
+      ...base,
+      shapes: [s({ id: "r", x: 300, y: 200 })],
+      selectedId: "r",
+      peerSelections: [{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }],
+      pointers: [{ id: 2, name: "Grace", color: "#4277ee", x: 320, y: 220, tool: null }],
+    };
+    const outlines = () => {
+      const rectAttrs = (id: string) => {
+        const el = screen.getByTestId(id);
+        return ["x", "y", "width", "height"].map((a) => el.getAttribute(a));
+      };
+      const peer = screen.getByTestId("peer-selection").querySelector(".peer-selection-line")!;
+      return {
+        shape: rectAttrs("shape-r"),
+        peer: ["x", "y", "width", "height"].map((a) => peer.getAttribute(a)),
+        pointer: screen.getByTestId("pointer-2").getAttribute("transform")!.split(" scale")[0],
+        viewBox: screen.getByTestId("board-surface").getAttribute("viewBox"),
+      };
+    };
+    const first = render(<BoardView {...props} camera={{ x: 0, y: 0, zoom: 1 }} />);
+    const a = outlines();
+    first.unmount();
+    render(<BoardView {...props} camera={{ x: 250, y: 120, zoom: 2 }} size={{ width: 800, height: 500 }} />);
+    const b = outlines();
+    // World geometry is identical; only the visible window differs.
+    expect(b.shape).toEqual(a.shape);
+    expect(b.peer).toEqual(a.peer);
+    expect(b.pointer).toBe(a.pointer);
+    expect(a.viewBox).toBe("0 0 1600 1000");
+    expect(b.viewBox).toBe("250 120 400 250");
+  });
+
+  it("keeps a remote pointer the same size on screen at any zoom", () => {
+    render(
+      <BoardView
+        {...base}
+        camera={{ x: 0, y: 0, zoom: 4 }}
+        pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: null }]}
+      />,
+    );
+    expect(screen.getByTestId("pointer-2")).toHaveAttribute("transform", "translate(10 20) scale(0.25)");
+  });
+
+  it("wheel pans, ctrl+wheel zooms around the cursor, and both stop the page from scrolling", () => {
+    const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
+    render(<BoardView {...base} cameraActions={cameraActions} />);
+    const surface = screen.getByTestId("board-surface");
+    const pan = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 5, deltaY: 30 });
+    act(() => void surface.dispatchEvent(pan));
+    expect(cameraActions.panBy).toHaveBeenCalledWith(-5, -30);
+    expect(pan.defaultPrevented).toBe(true);
+    const pinch = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -100,
+      clientX: 40,
+      clientY: 60,
+    });
+    act(() => void surface.dispatchEvent(pinch));
+    expect(cameraActions.zoomAt).toHaveBeenCalledTimes(1);
+    const [x, y, factor] = cameraActions.zoomAt.mock.calls[0]!;
+    expect([x, y]).toEqual([40, 60]);
+    expect(factor).toBeGreaterThan(1);
+    expect(pinch.defaultPrevented).toBe(true);
+  });
+
+  it("pans with a middle-button drag and does not draw", () => {
+    const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
+    const handlers = { ...base.handlers, onPointerDown: vi.fn(), onPointerMove: vi.fn(), onPointerUp: vi.fn() };
+    render(<BoardView {...base} cameraActions={cameraActions} handlers={handlers} />);
+    const surface = screen.getByTestId("board-surface");
+    fire(surface, "pointerdown", { button: 1, clientX: 100, clientY: 100 });
+    expect(surface).toHaveAttribute("data-pan", "active");
+    fire(surface, "pointermove", { clientX: 130, clientY: 90 });
+    fire(surface, "pointerup", { button: 1, clientX: 130, clientY: 90 });
+    expect(cameraActions.panBy).toHaveBeenCalledWith(30, -10);
+    expect(handlers.onPointerDown).not.toHaveBeenCalled();
+    expect(handlers.onPointerMove).not.toHaveBeenCalled();
+    expect(handlers.onPointerUp).not.toHaveBeenCalled();
+    expect(surface).not.toHaveAttribute("data-pan");
+  });
+
+  it("pans with Space+drag, and a drag without Space still uses the tool", async () => {
+    const user = userEvent.setup();
+    const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
+    const handlers = { ...base.handlers, onPointerDown: vi.fn() };
+    render(<BoardView {...base} cameraActions={cameraActions} handlers={handlers} />);
+    const surface = screen.getByTestId("board-surface");
+    surface.focus();
+    await user.keyboard("[Space>]");
+    expect(surface).toHaveAttribute("data-pan", "ready");
+    fire(surface, "pointerdown", { clientX: 10, clientY: 10 });
+    fire(surface, "pointermove", { clientX: 25, clientY: 40 });
+    fire(surface, "pointerup", { clientX: 25, clientY: 40 });
+    expect(cameraActions.panBy).toHaveBeenCalledWith(15, 30);
+    expect(handlers.onPointerDown).not.toHaveBeenCalled();
+    await user.keyboard("[/Space]");
+    expect(surface).not.toHaveAttribute("data-pan");
+    fire(surface, "pointerdown", { clientX: 10, clientY: 10 });
+    expect(handlers.onPointerDown).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the zoom percent and wires zoom in, zoom out and Reset view", async () => {
+    const user = userEvent.setup();
+    const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
+    render(<BoardView {...base} camera={{ x: 0, y: 0, zoom: 1.5 }} cameraActions={cameraActions} />);
+    expect(screen.getByTestId("zoom-level")).toHaveTextContent("150%");
+    await user.click(screen.getByTestId("zoom-in"));
+    await user.click(screen.getByTestId("zoom-out"));
+    await user.click(screen.getByTestId("reset-view"));
+    expect(cameraActions.zoomBy.mock.calls[0]![0]).toBeGreaterThan(1);
+    expect(cameraActions.zoomBy.mock.calls[1]![0]).toBeLessThan(1);
+    expect(cameraActions.reset).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Camera in the board area", () => {
+  const me: DocPeer = { name: "Ada", color: "#aa3300" };
+  const setup = (room = "w1") => {
+    const board = createBoard(new Y.Doc());
+    const awareness = new Awareness(board.doc);
+    awareness.setLocalState({ user: me });
+    const session = { doc: board.doc, provider: { awareness, roomname: room } } as never;
+    // The surface is measured at mount: make it 800 x 500, half the initial 1600 x 1000 board.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 500,
+      right: 800,
+      bottom: 500,
+      x: 0,
+      y: 0,
+    } as DOMRect);
+    const view = render(<BoardArea board={board} session={session} me={me} peers={[]} />);
+    return { board, surface: screen.getByTestId("board-surface"), ...view };
+  };
+  const wheel = (el: Element, init: WheelEventInit) =>
+    act(() => void el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init })));
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("pans and zooms without writing anything to the shared document", () => {
+    const { board, surface } = setup();
+    addShape(board, { type: "rect", x: 10, y: 10, w: 100, h: 50, color: "#2563eb" });
+    const before = Y.encodeStateAsUpdate(board.doc);
+    const updates = vi.fn();
+    board.doc.on("update", updates);
+    wheel(surface, { deltaX: 20, deltaY: 40 });
+    wheel(surface, { ctrlKey: true, deltaY: -200, clientX: 300, clientY: 200 });
+    fireEvent.click(screen.getByTestId("zoom-in"));
+    fireEvent.click(screen.getByTestId("reset-view"));
+    expect(updates).not.toHaveBeenCalled();
+    expect(Y.encodeStateAsUpdate(board.doc)).toEqual(before);
+  });
+
+  it("starts fitted to the surface and zooms around the cursor", () => {
+    const { surface } = setup();
+    expect(screen.getByTestId("zoom-level")).toHaveTextContent("50%");
+    expect(surface).toHaveAttribute("viewBox", "0 0 1600 1000");
+    // The world point (800, 500) is under the surface centre; after doubling the zoom it still is.
+    wheel(surface, { ctrlKey: true, deltaY: -Math.log(2) / 0.002, clientX: 400, clientY: 250 });
+    expect(screen.getByTestId("zoom-level")).toHaveTextContent("100%");
+    expect(surface).toHaveAttribute("viewBox", "400 250 800 500");
+    fireEvent.click(screen.getByTestId("reset-view"));
+    expect(surface).toHaveAttribute("viewBox", "0 0 1600 1000");
+  });
+
+  it("remembers the camera per workspace in localStorage and tolerates blocked storage", () => {
+    const first = setup("w1");
+    wheel(first.surface, { deltaX: 0, deltaY: -100 });
+    const saved = JSON.parse(localStorage.getItem("workspace-camera:w1")!);
+    expect(saved).toEqual({ x: 0, y: -200, zoom: 0.5 }); // -100 px of wheel at half zoom moves the view 200 units up
+    first.unmount();
+    const again = setup("w1");
+    expect(again.surface.getAttribute("viewBox")!.split(" ")[1]).toBe("-200");
+    again.unmount();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const blocked = setup("w2");
+    expect(() => wheel(blocked.surface, { deltaY: -100 })).not.toThrow();
+    vi.restoreAllMocks();
   });
 });

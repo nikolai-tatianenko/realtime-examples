@@ -15,7 +15,7 @@ export interface ShapeViewProps {
 
 const STROKE_WIDTH = 4;
 
-/** The arrow head: two short strokes back from the tip, in board units. */
+/** The arrow head: two short strokes back from the tip, in world units. */
 function arrowHead(shape: Pick<Shape, "x" | "y" | "w" | "h">): string {
   const tipX = shape.x + shape.w;
   const tipY = shape.y + shape.h;

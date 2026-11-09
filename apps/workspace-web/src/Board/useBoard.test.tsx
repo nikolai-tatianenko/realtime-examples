@@ -361,13 +361,17 @@ describe("useBoard selection and moving", () => {
     expect(localState().dragging).toBeUndefined();
   });
 
-  it("moves a pen stroke but keeps it inside the board", () => {
+  it("moves a pen stroke freely, even to negative coordinates, but never past the world limit", () => {
     const id = addShape(board, { type: "pen", x: 10, y: 10, w: 50, h: 50, color: "#112233", points: [0, 0, 50, 50] });
     const { result } = setup();
     act(() => result.current.handlers.onPointerDown({ x: 30, y: 30 }));
     act(() => result.current.handlers.onPointerMove({ x: -500, y: -500 }));
     act(() => result.current.handlers.onPointerUp({ x: -500, y: -500 }));
-    expect(shapeOf(id)).toMatchObject({ x: 0, y: 0, points: [0, 0, 50, 50] });
+    expect(shapeOf(id)).toMatchObject({ x: -520, y: -520, points: [0, 0, 50, 50] });
+    act(() => result.current.handlers.onPointerDown({ x: -500, y: -500 }));
+    act(() => result.current.handlers.onPointerMove({ x: -1e9, y: -1e9 }));
+    act(() => result.current.handlers.onPointerUp({ x: -1e9, y: -1e9 }));
+    expect(shapeOf(id)).toMatchObject({ x: -100_000, y: -100_000 });
   });
 
   it("resizes from a handle with the opposite corner fixed, within limits", () => {
@@ -438,15 +442,15 @@ describe("useBoard selection and moving", () => {
     expect(readShapes(board)).toHaveLength(0);
   });
 
-  it("does not nudge a shape past the board edge or while someone else drags it", () => {
+  it("nudges past the old board edge, but not while someone else drags the shape", () => {
     const id = rect({ x: 0, y: 0 });
     const { result } = setup();
     act(() => result.current.select(id));
     act(() => void result.current.handlers.onKey("ArrowLeft", true));
-    expect(shapeOf(id).x).toBe(0);
+    expect(shapeOf(id).x).toBe(-10);
     lockedByGrace(id);
     act(() => void result.current.handlers.onKey("ArrowRight", false));
-    expect(shapeOf(id).x).toBe(0);
+    expect(shapeOf(id).x).toBe(-10);
   });
 
   it("makes one drag one undo step, apart from edits just before and after it", () => {
