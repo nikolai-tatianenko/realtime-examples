@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node ../../scripts/portless-dev.mjs doc vite",
+    "dev:ports": "vite",
     "build": "tsc -p . && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
@@ -30,5 +31,19 @@
     "vite": "^8.3.5",
     "vitest": "^5.0.5",
     "y-protocols": "^1.0.7"
+  },
+  "nx": {
+    "name": "web-doc",
+    "targets": {
+      "dev": {
+        "dependsOn": [
+          {
+            "projects": "ws-sync",
+            "target": "dev",
+            "waitFor": "ready"
+          }
+        ]
+      }
+    }
   }
 }

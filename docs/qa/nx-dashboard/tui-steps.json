@@ -1,0 +1,8 @@
+[
+  { "at": 75, "shot": "04-task-list-by-role" },
+  { "at": 76, "keys": "\u001b[B\u001b[B\u001b[B\u001b[B\u001b[B\u001b[B\u001b[B" },
+  { "at": 77, "keys": "1" },
+  { "at": 78, "keys": "\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A" },
+  { "at": 79, "keys": "2" },
+  { "at": 85, "shot": "05-dashboard-and-hub-by-role" }
+]

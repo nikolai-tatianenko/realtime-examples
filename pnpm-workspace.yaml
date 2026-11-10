@@ -1,9 +1,13 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "tools/*"
 
 # pnpm 10 blocks dependency install scripts by default; allow only what we need.
 onlyBuiltDependencies:
   - esbuild
   - sharp
   - unrs-resolver
+# Nx's postinstall only warms its daemon; nothing here needs it.
+ignoredBuiltDependencies:
+  - nx

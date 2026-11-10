@@ -1,0 +1,52 @@
+
+ NX    9 dev tasks                                                                                                                                                                                Cache   Duration
+ │
+>│⠸    @realtime/chat-server:dev                                                                                                                                                                      - Continuous
+ │⠸    @realtime/chat-web:dev                                                                                                                                                                         - Continuous
+ │⠸    @realtime/dev-dashboard:dev                                                                                                                                                                    - Continuous
+ │⠸    @realtime/doc-server:dev                                                                                                                                                                       - Continuous
+ │⠸    @realtime/doc-web:dev                                                                                                                                                                          - Continuous
+ │⠸    @realtime/hub:dev                                                                                                                                                                              - Continuous
+ │⠸    @realtime/table-server:dev                                                                                                                                                                     - Continuous
+ │⠸    @realtime/table-web:dev                                                                                                                                                                        - Continuous
+ │⠸    @realtime/workspace-web:dev                                                                                                                                                                    - Continuous
+ └
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                              pin output: 1 or 2  show output: <enter>  filter: /  navigate: ↑ ↓  quit: q  help: ?

@@ -1,9 +1,10 @@
-import type { Project } from "../projects";
+import { groupByPattern, sourceUrl, type LinkedProject } from "../projects";
 import type { ServiceState } from "./useServiceStatus";
 
 /** Props for {@link HubView}. */
 export interface HubViewProps {
-  projects: Project[];
+  /** Projects with their URLs resolved for where the gallery is viewed. */
+  projects: LinkedProject[];
   /** Live state per project id. A project missing from the map is still being checked. */
   states: Record<string, ServiceState>;
 }
@@ -19,13 +20,13 @@ function hostOf(url: string): string {
 }
 
 interface RowProps {
-  project: Project;
+  project: LinkedProject;
   state: ServiceState;
 }
 
 /** One example. The screenshot sits in two offset windows: two people, one document. */
 function ProjectRow({ project, state }: RowProps) {
-  const { id, title, summary, proves, stack, status, url, shot, note, featured } = project;
+  const { id, title, summary, proves, tech, status, url, source, shot, note, featured } = project;
   const planned = status === "planned";
 
   return (
@@ -54,25 +55,44 @@ function ProjectRow({ project, state }: RowProps) {
 
       <div className="body">
         <div className="heading">
-          <h2>{title}</h2>
+          <h3>{title}</h3>
           <span className="state" data-state={planned ? "planned" : state} data-test-id={`state-${id}`} role="status">
             {planned ? "Planned" : STATE_LABEL[state]}
           </span>
         </div>
         <p className="summary">{summary}</p>
         <p className="proves">{proves}</p>
-        <p className="stack">{stack}</p>
+        <ul className="tech" aria-label={`${title} technology`}>
+          {tech.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
 
-        {planned ? (
-          <p className="note">{note}</p>
-        ) : state === "stopped" ? (
-          <p className="note">
-            This demo is not running. Start everything with <code>pnpm dev</code> from the repository root.
+        <div className="actions">
+          {planned ? (
+            <p className="note">{note}</p>
+          ) : state === "stopped" ? (
+            <p className="note">
+              This demo is not running. Start everything with <code>pnpm dev</code> from the repository root.
+            </p>
+          ) : (
+            <a className="open" href={url} target="_blank" rel="noreferrer" data-test-id={`open-${id}`}>
+              Open the demo
+            </a>
+          )}
+        </div>
+        {source.length > 0 && (
+          <p className="source" data-test-id={`source-${id}`}>
+            Source:{" "}
+            {source.map((path, i) => (
+              <span key={path}>
+                {i > 0 && " / "}
+                <a href={sourceUrl(path)} target="_blank" rel="noreferrer">
+                  {path}
+                </a>
+              </span>
+            ))}
           </p>
-        ) : (
-          <a className="open" href={url} target="_blank" rel="noreferrer" data-test-id={`open-${id}`}>
-            Open the demo
-          </a>
         )}
       </div>
     </article>
@@ -101,15 +121,28 @@ export function HubView({ projects, states }: HubViewProps) {
         </p>
       </header>
 
-      <div className="list">
-        {projects.map((project) => (
-          <ProjectRow
-            key={project.id}
-            project={project}
-            state={project.status === "planned" ? "stopped" : (states[project.id] ?? "checking")}
-          />
-        ))}
-      </div>
+      {groupByPattern(projects).map(({ pattern, projects: members }) => (
+        <section
+          className="group"
+          key={pattern.id}
+          aria-labelledby={`pattern-${pattern.id}`}
+          data-test-id={`pattern-${pattern.id}`}
+        >
+          <header className="group-top">
+            <h2 id={`pattern-${pattern.id}`}>{pattern.title}</h2>
+            <p>{pattern.summary}</p>
+          </header>
+          <div className="list">
+            {members.map((project) => (
+              <ProjectRow
+                key={project.id}
+                project={project}
+                state={project.status === "planned" ? "stopped" : (states[project.id] ?? "checking")}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
     </main>
   );
 }

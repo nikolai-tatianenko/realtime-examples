@@ -81,7 +81,7 @@ h1 {
 .row[data-featured] {
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
 }
-.row[data-featured] h2 {
+.row[data-featured] h3 {
   font-size: 2.125rem;
 }
 .row[data-planned] {
@@ -138,7 +138,8 @@ h1 {
   gap: 0.5rem 1rem;
   margin-bottom: 0.75rem;
 }
-h2 {
+h2,
+h3 {
   margin: 0;
   font-size: 1.625rem;
   font-weight: 650;
@@ -195,10 +196,53 @@ h2 {
   max-width: 34rem;
   color: var(--muted);
 }
-.stack {
+.tech {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
   margin: 0 0 1.5rem;
-  font-size: 0.875rem;
+  padding: 0;
+  list-style: none;
+}
+.tech li {
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.8125rem;
   font-weight: 600;
+}
+.source {
+  margin: 1rem 0 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.source a {
+  color: inherit;
+}
+.source a:hover {
+  color: var(--accent);
+}
+
+.group + .group {
+  margin-top: 6rem;
+}
+.group-top {
+  max-width: 40rem;
+  margin-bottom: 2.5rem;
+  padding-top: 1.5rem;
+  border-top: 1.5px solid var(--line);
+}
+.group-top h2 {
+  margin: 0 0 0.5rem;
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.group-top p {
+  margin: 0;
+  color: var(--muted);
 }
 .note {
   margin: 0;

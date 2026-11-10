@@ -1,0 +1,52 @@
+$ pnpm dev:doctor
+realtime-examples dev:doctor  checkout ~/Work/2026/portfolio/realtime-examples, proxy :1355
+
+portless doctor
+  fail  Node.js 22.23.4 is unsupported.
+  ok    State directory is writable: ~/.portless
+  ok    Proxy is responding on port 1355.
+  ok    Proxy PID file points to the responding proxy process: 97267
+  info  HTTPS is disabled, so OpenSSL is not required for this run.
+  info  HTTPS is disabled for the current proxy state.
+  ok    Routes: 8 active routes.
+  ok    Registered hostnames resolve through the system resolver.
+  warn  portless asks for Node 24; this is Node 22.23.4. It runs here, so this is not blocking
+        fix: nvm install 24 && nvm use 24 (optional)
+
+Named URLs on :1355
+  ok    proxy up (pid 97267, started from ~/Work/2026/portfolio/realtime-examples-nov08); it is shared by every checkout
+  fail  hub        http://hub.localhost:1355 is served by another checkout: ~/Work/2026/portfolio/realtime-examples-nov08 (pid 3392)
+  ok    chat       http://chat.localhost:1355 served by this checkout (pid 49273, port 4244)
+  ok    doc        http://doc.localhost:1355 served by this checkout (pid 49270, port 4002)
+  ok    table      http://table.localhost:1355 served by this checkout (pid 49271, port 4919)
+  fail  workspace  http://workspace.localhost:1355 is served by another checkout: ~/Work/2026/portfolio/realtime-examples-nov08 (pid 3391)
+  ok    chat-api   http://chat-api.localhost:1355 served by this checkout (pid 49176, port 4600)
+  fail  sync       http://sync.localhost:1355 is served by another checkout: ~/Work/2026/portfolio/realtime-examples-nov08 (pid 3390)
+  ok    table-api  http://table-api.localhost:1355 served by this checkout (pid 49268, port 4027)
+        fix: stop pnpm dev in ~/Work/2026/portfolio/realtime-examples-nov08, or run this checkout on its own proxy:
+             PORTLESS_PORT=1356 PORTLESS_STATE_DIR=~/.portless-1356 pnpm dev
+
+Dev servers of this checkout
+  warn  already running: web-chat (pid 49397), web-doc (pid 49315), web-table (pid 49343), ws-chat (pid 49316), ws-table (pid 49421); a second pnpm de
+v here clashes with them (Next.js runs one next dev per app)
+        fix: use the running stack (pnpm urls), or stop it with Ctrl+C in its terminal first
+
+Fixed ports (pnpm dev:ports only; pnpm dev picks free ports)
+  ok    3200  hub free
+  ok    5173  chat free
+  ok    5174  doc free
+  ok    3000  table free
+  warn  3100  workspace is taken by ~/Work/other-app (pid 42598: node)
+        fix: stop it before pnpm dev:ports, or keep using pnpm dev
+  ok    8080  chat-api free
+  ok    8090  sync free
+  ok    8000  table-api free
+
+3 problem(s) block pnpm dev, 3 warning(s).
+(exit 1)
+
+
+
+
+
+

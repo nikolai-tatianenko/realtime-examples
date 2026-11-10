@@ -1,0 +1,44 @@
+
+> realtime-examples@2.0.0 typecheck <repo>
+> nx run-many -t typecheck && tsc -p e2e
+
+
+ NX   Running target typecheck for 11 projects:
+
+- @realtime/collab-editor
+- @realtime/whiteboard
+- @realtime/workspace-web
+- @realtime/protocol
+- @realtime/table-server
+- @realtime/chat-server
+- @realtime/doc-server
+- @realtime/table-web
+- @realtime/chat-web
+- @realtime/doc-web
+- @realtime/hub
+
+
+✔  nx run @realtime/protocol:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/collab-editor:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/whiteboard:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/workspace-web:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/table-web:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/doc-server:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/chat-server:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/table-server:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/doc-web:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/hub:typecheck  [existing outputs match the cache, left as is]
+✔  nx run @realtime/chat-web:typecheck  [existing outputs match the cache, left as is]
+
+
+
+ NX   Successfully ran target typecheck for 11 projects
+
+Nx read the output from the cache instead of running the command for 11 out of 11 tasks.
+
+Output of 11 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      93ms
+  Cache:             11/11 hit (100%)
+  Critical path:     1ms (1 task)
+  Recoverable time:  <1ms

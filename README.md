@@ -1,25 +1,51 @@
 # Realtime examples
 
-Small, complete realtime systems built on a current stack: **typed WebSocket protocols**, **Node servers**, a **Vite + React** client and a **Next.js (App Router)** client, in one pnpm/Turborepo monorepo.
+Four small, production-shaped realtime systems in one **Nx** monorepo: typed WebSocket contracts, Node servers, Vite and Next.js clients, and end-to-end tests that drive several real browsers at once.
 
-The goal is not another chat demo. It is to show the decisions that matter once realtime leaves the prototype stage: where the contract lives, who owns state, how invalid input is rejected, what happens on reconnect, and what is deliberately **not** solved yet (see [What is left](#what-is-left)).
+**For reviewers.** The point is the decisions, not the demos: where the contract lives, who owns state, how bad input is refused, what happens on reconnect, and what is deliberately not solved yet ([What is left](#what-is-left)). The same problem, many writers on one state, is solved three ways on purpose, and each trade-off is pinned by a test and written down in an [ADR](docs/adr/). Start with [ADR 0001](docs/adr/0001-crdt-for-documents-lww-for-cells.md), [`packages/protocol`](packages/protocol), [`apps/doc-server/src/server.ts`](apps/doc-server/src/server.ts) and [`e2e/conflicts.spec.ts`](e2e/conflicts.spec.ts).
 
-> Sibling repo with the same conventions and a much heavier CI/test setup: [`microfrontends-examples`](../microfrontends-examples). Gaps against it are tracked below.
+| Pattern                        | Demo                   | `pnpm dev` (portless)                      | `pnpm dev:ports` | Source                                                                                                      |
+| ------------------------------ | ---------------------- | ------------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| Merge every edit (CRDT, Yjs)   | Collaborative document | <http://doc.localhost:1355/?room=showcase> | `:5174`          | [`doc-web`](apps/doc-web), [`doc-server`](apps/doc-server), [`collab-editor`](packages/collab-editor)       |
+| Merge every edit (CRDT, Yjs)   | Workspace + whiteboard | <http://workspace.localhost:1355>          | `:3100`          | [`workspace-web`](apps/workspace-web), [`doc-server`](apps/doc-server), [`whiteboard`](packages/whiteboard) |
+| Server orders the writes (LWW) | Collaborative table    | <http://table.localhost:1355>              | `:3000`          | [`table-web`](apps/table-web), [`table-server`](apps/table-server), [`protocol`](packages/protocol)         |
+| Validate, store, broadcast     | Chat                   | <http://chat.localhost:1355>               | `:5173`          | [`chat-web`](apps/chat-web), [`chat-server`](apps/chat-server)                                              |
+| Gallery of all of the above    | Hub and test lab       | <http://hub.localhost:1355>                | `:3200`          | [`hub`](apps/hub) (list in [`projects.ts`](apps/hub/src/projects.ts))                                       |
 
-## See every demo on one page
+```text
+ clients (browser)                    servers (Node)                      shared packages
+ doc-web (Vite) ───────┐ ws + Yjs
+ workspace-web (Next) ─┴────────────► doc-server  "sync"  → disk snapshots  collab-editor, whiteboard
+ table-web (Next) ───── ws, LWW ────► table-server "table-api"              protocol (zod contracts)
+ chat-web (Vite) ────── Socket.IO ──► chat-server  "chat-api" → JSON archive
+ hub (Next): gallery with live status, and a lab that opens one demo in 2 to 4 windows
+```
+
+### Run it
+
+Node 22+ (portless itself asks for 24 but runs on 22), pnpm 10 (`corepack enable`).
 
 ```bash
 pnpm install
-pnpm dev        # starts every server and client, including the gallery
+pnpm dev          # Nx terminal UI: every app behind portless at http://<name>.localhost:1355, plus a live status table
+pnpm urls         # that status table once: app, Nx project, URL, port, up or down (pnpm dev:stream: plain logs)
+pnpm dev:doctor   # why pnpm dev would not start cleanly, with a fix per problem
+pnpm dev:ports    # the same apps on fixed ports, no proxy (gallery: localhost:3200)
+pnpm verify       # typecheck + test + build through Nx, then e2e typecheck and lint
+pnpm e2e          # Playwright, real browsers against a production build
+pnpm graph        # the Nx project graph
 ```
 
-Open **<http://localhost:3200>**. The gallery lists every example with a screenshot, what it proves and its stack, and shows live whether each demo is running (it re-checks every few seconds, so starting or stopping one updates the page without a reload). Open any demo in two windows to watch it sync, or use the [test lab](#by-hand-the-test-lab) to see them all side by side.
+- **Nx** runs every task (`nx run-many`) with a **local cache only** (`.nx/cache`, no Nx Cloud, analytics off). `build` depends on `^build` and caches `dist` and `.next` (not `.next/cache`); `typecheck` and `test` are cached on their inputs, and production inputs leave tests out. An unchanged `pnpm build` or `pnpm test` replays from the cache in about 0.1 s. `pnpm affected` runs only what a change touches.
+- **[portless](https://github.com/vercel-labs/portless)** gives every dev server a stable name instead of a port: one local proxy on port 1355, plain HTTP, no `sudo`, nothing added to the trust store. [`scripts/portless-dev.mjs`](scripts/portless-dev.mjs) points each client at its server's name (`sync`, `table-api`, `chat-api`) and allows each client's origin on its server. `PORTLESS=0 pnpm dev` or `pnpm dev:ports` skips it. Each app prints one `✔ <name> ready at <url>` line once it answers, and the `dashboard:dev` task keeps a live table of all of them: in the Nx terminal UI press `1` on it to pin it, and `2` on any app to watch its log beside it. `pnpm dev:portless` is the same as `pnpm dev`. Nx project names say the role: `hub`, `web-*` (clients), `ws-*` (realtime servers), `lib-*` (shared packages) and `dashboard`; package names stay `@realtime/*` for `pnpm --filter`. Each `dev` task is ready once its app prints that line (`readyWhen` in `nx.json`), and each web client waits for its server to be ready (`dependsOn` with `waitFor: "ready"`), so `nx run web-chat:dev` alone starts `ws-chat` first. The terminal UI lists running tasks in the order they start, so it reads `hub`, the `ws-*` servers, the `web-*` clients, then `dashboard`, and a failed task drops to the bottom. `pnpm dev:doctor` runs `portless doctor` and then checks what only this repo knows: a name already served by another checkout (for example a second worktree on the same proxy), a dev server of this checkout already running, and who holds each fixed port for `pnpm dev:ports`.
+
+The gallery shows live which demos are running and links each one on the right URL for how you started it. Open any demo in two windows to watch it sync, or use the [test lab](#by-hand-the-test-lab) to see them side by side.
 
 ## How to test
 
 ### By hand: the test lab
 
-Open **<http://localhost:3200/lab>** (the gallery links to it). It shows one demo at a time in two windows side by side, so you can watch people collide without juggling browser tabs. Add a third or fourth window, start a fresh room for the document, or reload everything. Under the windows is a short list of scenarios for that demo: what to do and what you should see (two people typing at once, the same table cell edited twice, markup in chat, a late joiner). The workspace opens on its dashboard in every window: create a workspace in one, open it in all of them, and work through the whiteboard's conflict rules (move and recolour, the same shape dragged twice, delete while someone edits, one note typed by two people, undo).
+Open **<http://hub.localhost:1355/lab>** (or <http://localhost:3200/lab> under `pnpm dev:ports`; the gallery links to it). It shows one demo at a time in two windows side by side, so you can watch people collide without juggling browser tabs. Add a third or fourth window, start a fresh room for the document, or reload everything. Under the windows is a short list of scenarios for that demo: what to do and what you should see (two people typing at once, the same table cell edited twice, markup in chat, a late joiner). The workspace opens on its dashboard in every window: create a workspace in one, open it in all of them, and work through the whiteboard's conflict rules (move and recolour, the same shape dragged twice, delete while someone edits, one note typed by two people, undo).
 
 ### Automatically
 
@@ -138,26 +164,19 @@ The full rules, the alternatives (a server-enforced lock, last-write-wins, tldra
 | **Vitest** instead of Jest                                                                  | Same config and transform pipeline as Vite; no second toolchain for ESM/TS.                                                                                                                                                                                                                                                            | The sibling repo uses Jest; unify if the two are merged.                                                                                                           |
 | **TypeScript 5.9, not 7**                                                                   | TS 7 (native) is out, but Next/ESLint/Vitest tooling support is still settling.                                                                                                                                                                                                                                                        | Revisit once the toolchain lists it as supported.                                                                                                                  |
 
-## Run it
+## Commands and configuration
 
-Node 22, pnpm 10 (`corepack enable`).
-
-```bash
-pnpm install
-pnpm dev        # chat :8080/:5173 · table :8000/:3000 · document :8090/:5174 · workspace :8090/:3100 · gallery :3200
-```
-
-Open two browser windows on <http://localhost:5173> (chat), <http://localhost:3000> (table) or <http://localhost:5174/?room=demo> (document; any `?room=` name is its own document), or <http://localhost:3100> (workspaces; create one and open it in both windows). The document and the workspace share one sync server on port 8090.
+See [Run it](#run-it) at the top for the commands and URLs. Under `pnpm dev:ports` the fixed ports are: chat :8080/:5173 · table :8000/:3000 · document :8090/:5174 · workspace :8090/:3100 · gallery :3200. Any `?room=` name on the document is its own document; the document and the workspace share one sync server.
 
 | Command                             | What it does                               |
 | ----------------------------------- | ------------------------------------------ |
 | `pnpm test`                         | 747 unit + integration tests, all packages |
 | `pnpm e2e`                          | 31 Playwright tests, two or three browsers |
 | `pnpm typecheck` · `pnpm lint`      | static gates                               |
-| `pnpm build`                        | Vite build + `next build`                  |
+| `pnpm build`                        | Vite build + `next build`, cached by Nx    |
 | `pnpm format` · `pnpm format:check` | Prettier                                   |
 
-Config via env, see each app's `.env.example` (ports, CORS origins, WebSocket URL, chat archive path). `apps/workspace-web/.env.example` holds the sync server's HTTP and WebSocket URLs (`NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SYNC_URL`, both `127.0.0.1:8090` by default); `apps/doc-server/.env.example` allows the origins of `doc-web` (5174) and `workspace-web` (3100), which is also its built-in default because `pnpm dev` loads no `.env` file.
+Config via env, see each app's `.env.example` (ports, CORS origins, WebSocket URL, chat archive path). `apps/workspace-web/.env.example` holds the sync server's HTTP and WebSocket URLs (`NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SYNC_URL`, both `127.0.0.1:8090` by default); `apps/doc-server/.env.example` allows the origins of `doc-web` (5174) and `workspace-web` (3100), which is also its built-in default because no `.env` file is loaded; under `pnpm dev`, `scripts/portless-dev.mjs` sets the named URLs and origins instead.
 
 ## Repo map
 
@@ -189,7 +208,7 @@ The first version was two vanilla-JS demos with no tooling. Review findings that
 | No input validation anywhere; any JSON could be stored/broadcast                                   | zod schemas on both servers; bounded sizes and ids                                                                                             |
 | Table: no state on server, late joiners saw nothing; `session_id` handled by client but never sent | `welcome` snapshot, presence count; dead code removed                                                                                          |
 | Chat history written with unsynchronised `fs.writeFile` (interleaving/corruption on crash)         | Serialised, atomic write (temp file + rename); capped at 500 messages                                                                          |
-| Socket.IO 3.0.5 from a CDN, `ws` 7, `nodemon`+`ts-node`, `npm`, no workspace                       | Socket.IO 4.8, ws 8, tsx, pnpm + Turborepo, pinned toolchain                                                                                   |
+| Socket.IO 3.0.5 from a CDN, `ws` 7, `nodemon`+`ts-node`, `npm`, no workspace                       | Socket.IO 4.8, ws 8, tsx, pnpm + Nx (Turborepo until v2.1), pinned toolchain                                                                   |
 | `cors: '*'`, hard-coded `127.0.0.1:8000` / `localhost:8080`, deprecated `keyCode`                  | Env-driven CORS and URLs, `<form>` submit                                                                                                      |
 | No tests                                                                                           | 747 unit and integration tests (protocol, servers over real sockets, CRDT convergence, archive, reducer, hooks, views) and 31 end-to-end tests |
 

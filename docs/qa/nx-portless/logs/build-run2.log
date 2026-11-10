@@ -1,0 +1,32 @@
+
+> realtime-examples@2.0.0 build <repo>
+> nx run-many -t build
+
+
+ NX   Running target build for 5 projects:
+
+- @realtime/workspace-web
+- @realtime/table-web
+- @realtime/chat-web
+- @realtime/doc-web
+- @realtime/hub
+
+
+✔  nx run @realtime/workspace-web:build  [existing outputs match the cache, left as is]
+✔  nx run @realtime/table-web:build  [existing outputs match the cache, left as is]
+✔  nx run @realtime/hub:build  [existing outputs match the cache, left as is]
+✔  nx run @realtime/doc-web:build  [existing outputs match the cache, left as is]
+✔  nx run @realtime/chat-web:build  [existing outputs match the cache, left as is]
+
+
+
+ NX   Successfully ran target build for 5 projects
+
+Nx read the output from the cache instead of running the command for 5 out of 5 tasks.
+
+Output of 5 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      107ms
+  Cache:             5/5 hit (100%)
+  Critical path:     42ms (1 task)
+  Recoverable time:  <1ms

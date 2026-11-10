@@ -1,7 +1,6 @@
 node_modules
 .env
 .env.local
-.turbo
 dist
 .next
 coverage
@@ -14,3 +13,7 @@ e2e/.output
 test-results
 playwright-report
 .next-e2e
+
+# Nx (local cache only)
+.nx/cache
+.nx/workspace-data
