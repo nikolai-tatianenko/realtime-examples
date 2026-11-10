@@ -8,7 +8,9 @@
     "build": "next build",
     "start": "next start --port 3200",
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "next": "^16.4.3",
@@ -26,6 +28,10 @@
     "vitest": "^5.0.5"
   },
   "nx": {
-    "name": "hub"
+    "name": "hub",
+    "tags": [
+      "type:app",
+      "scope:hub"
+    ]
   }
 }

@@ -9,7 +9,9 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@realtime/protocol": "workspace:*",
@@ -33,6 +35,10 @@
     "y-protocols": "^1.0.7"
   },
   "nx": {
-    "name": "lib-collab-editor"
+    "name": "lib-collab-editor",
+    "tags": [
+      "type:lib",
+      "scope:shared"
+    ]
   }
 }
