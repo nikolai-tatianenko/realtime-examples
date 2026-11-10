@@ -1,4 +1,15 @@
-import { addNote, centre, drag, drawShape, openNote, pickTool, readShape, readShapes, selectAt } from "./support/board";
+import {
+  addNote,
+  centre,
+  clickAt,
+  drag,
+  drawShape,
+  openNote,
+  pickTool,
+  readShape,
+  readShapes,
+  selectAt,
+} from "./support/board";
 import { allowConsoleError, createWorkspace, expect, newUserContext, openUser, stackUrls, test } from "./support/users";
 
 test("a stroke drawn by one user appears for the other", async ({ browser }) => {
@@ -89,6 +100,7 @@ test("a rectangle, ellipse, arrow and note can be created and edited", async ({ 
 
   // Edit each one from the other window: recolour, move by drag, nudge by keyboard, and retype the note.
   await selectAt(bob.page, { x: 200, y: 160 });
+  await bob.page.getByTestId("color-menu").click(); // the colours open from the Color button
   await bob.page.getByTestId("color-149142").click();
   await expect(alice.page.getByTestId(`shape-${rect}`)).toHaveAttribute("stroke", "#149142");
 
@@ -106,6 +118,52 @@ test("a rectangle, ellipse, arrow and note can be created and edited", async ({ 
   const field = await openNote(bob.page, (await readShape(bob.page, note))!);
   await field.pressSequentially(", not Monday");
   await expect(alice.page.getByTestId(`shape-${note}`)).toContainText("Ship on Friday, not Monday");
+});
+
+test("a line, a diamond and free text appear for the other user, and so do stroke width and fill", async ({
+  browser,
+}) => {
+  const workspace = await createWorkspace("New shapes");
+  const alice = await openUser(browser, "Alice", workspace.id);
+  const bob = await openUser(browser, "Bob", workspace.id);
+
+  const line = await drawShape(alice.page, "line", { x: 600, y: 200 }, { x: 300, y: 400 });
+  const diamond = await drawShape(alice.page, "diamond", { x: 800, y: 200 }, { x: 1000, y: 400 });
+  expect(await readShape(bob.page, line)).toMatchObject({ type: "line", x: 600, y: 200, w: -300, h: 200 });
+  await expect(bob.page.getByTestId(`shape-${line}`)).toBeVisible();
+  await expect(bob.page.getByTestId(`shape-${diamond}`)).toBeVisible();
+
+  // Free text: placed by a click, typed in place, sized to its words.
+  const before = new Set((await readShapes(alice.page)).map((s) => s.id));
+  await pickTool(alice.page, "text");
+  await clickAt(alice.page, { x: 300, y: 600 });
+  let text = "";
+  await expect
+    .poll(async () => {
+      text = (await readShapes(alice.page)).find((s) => !before.has(s.id))?.id ?? "";
+      return text;
+    })
+    .not.toBe("");
+  const field = alice.page.getByTestId(`note-text-${text}`);
+  await expect(field).toBeFocused();
+  await field.pressSequentially("Ship it");
+  await pickTool(alice.page, "select");
+  await expect(bob.page.getByTestId(`shape-${text}`)).toHaveText("Ship it");
+
+  // Stroke width and fill are per-property writes on the selected shape.
+  await selectAt(alice.page, { x: 900, y: 300 });
+  await alice.page.getByTestId("stroke-width-1").click();
+  await alice.page.getByTestId("fill-solid").click();
+  await expect(bob.page.getByTestId(`shape-${diamond}`)).toHaveAttribute("stroke-width", "1");
+  await expect(bob.page.getByTestId(`shape-${diamond}`)).toHaveAttribute("fill-opacity", "0.2");
+
+  // With nothing selected (so no handles in the way), a click inside the diamond's box but outside the diamond
+  // reaches empty space and selects nothing.
+  await clickAt(alice.page, { x: 1400, y: 900 });
+  await expect(alice.page.getByTestId("shape-toolbar")).toHaveCount(0);
+  await clickAt(alice.page, { x: 815, y: 215 });
+  await expect(alice.page.getByTestId("selection-status")).toHaveText("");
+  await expect(alice.page.getByTestId("shape-toolbar")).toHaveCount(0);
 });
 
 test("text typed into the same note by two users at once merges and is equal on both screens", async ({ browser }) => {

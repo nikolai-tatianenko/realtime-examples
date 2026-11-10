@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { roomSchema } from "./room";
-import { pointerSchema, toolSchema } from "./whiteboard";
+import { BOARD_LIMITS, pointerSchema, toolSchema } from "./whiteboard";
 
 /**
  * Who a peer is, shown next to their cursor. Travels in Yjs awareness, so it is client-supplied and
@@ -12,18 +12,24 @@ export const docPeerSchema = z.object({
 });
 export type DocPeer = z.infer<typeof docPeerSchema>;
 
+/** A shape id as awareness carries it: real ids are 32 hex characters, so 64 is room to spare, not room to grow. */
+const shapeIdSchema = z.string().min(1).max(64);
+/** A list of shape ids, at most `BOARD_LIMITS.maxSelection` long. */
+const shapeIdsSchema = z.array(shapeIdSchema).max(BOARD_LIMITS.maxSelection);
+
 /**
  * The only fields a client may publish in awareness: its identity, its text selection (y-prosemirror's `cursor`)
- * and its whiteboard state (pointer, selected shape, shape being dragged, active tool).
+ * and its whiteboard state (pointer, selected shapes, shapes being dragged, active tool).
  */
 export const awarenessStateSchema = z
   .object({
     user: docPeerSchema.optional(),
     cursor: z.object({ anchor: z.unknown(), head: z.unknown() }).nullable().optional(),
     pointer: pointerSchema.nullable().optional(),
-    selected: z.string().max(64).nullable().optional(),
+    selection: z.object({ ids: shapeIdsSchema }).strict().nullable().optional(),
     dragging: z
-      .object({ id: z.string().max(64), at: z.number().finite() })
+      .object({ ids: shapeIdsSchema.min(1), at: z.number().finite() })
+      .strict()
       .nullable()
       .optional(),
     tool: toolSchema.nullable().optional(),

@@ -57,6 +57,67 @@ describe("parseShape", () => {
     expect(parseShape("p1", { ...rect, type: "pen", points: [1, 2], text: "hi" })).not.toHaveProperty("text");
   });
 
+  it("accepts a line, a diamond and a free text shape", () => {
+    expect(parseShape("l1", { ...rect, type: "line", w: -30 })).toEqual({ id: "l1", ...rect, type: "line", w: -30 });
+    expect(parseShape("d1", { ...rect, type: "diamond" })).toEqual({ id: "d1", ...rect, type: "diamond" });
+    expect(parseShape("t1", { ...rect, type: "text", text: "Hello" })).toEqual({
+      id: "t1",
+      ...rect,
+      type: "text",
+      text: "Hello",
+    });
+  });
+
+  it("keeps text on a free text shape, capped like a note, and drops points from it", () => {
+    const shape = parseShape("t1", { ...rect, type: "text", text: "x".repeat(10_000), points: [1, 2] });
+    expect(shape?.text).toHaveLength(BOARD_LIMITS.maxNoteChars);
+    expect(shape).not.toHaveProperty("points");
+  });
+
+  it("keeps a stroke width from the allowed list and a fill on closed shapes", () => {
+    expect(parseShape("s1", { ...rect, strokeWidth: 2, fill: "solid" })).toEqual({
+      id: "s1",
+      ...rect,
+      strokeWidth: 2,
+      fill: "solid",
+    });
+    for (const strokeWidth of BOARD_LIMITS.strokeWidths) {
+      expect(parseShape("s1", { ...rect, type: "line", strokeWidth })?.strokeWidth).toBe(strokeWidth);
+    }
+    expect(parseShape("d1", { ...rect, type: "diamond", fill: "none" })?.fill).toBe("none");
+    expect(parseShape("e1", { ...rect, type: "ellipse", fill: "solid" })?.fill).toBe("solid");
+  });
+
+  it("reads a legacy shape without stroke width or fill unchanged", () => {
+    const shape = parseShape("s1", rect);
+    expect(shape).not.toHaveProperty("strokeWidth");
+    expect(shape).not.toHaveProperty("fill");
+  });
+
+  it.each([
+    ["a width off the list", { strokeWidth: 3 }],
+    ["a huge width", { strokeWidth: 1e9 }],
+    ["a negative width", { strokeWidth: -4 }],
+    ["a NaN width", { strokeWidth: Number.NaN }],
+    ["a width as a string", { strokeWidth: "4" }],
+    ["an unknown fill", { fill: "hatch" }],
+    ["a fill that is CSS", { fill: "url(javascript:alert(1))" }],
+    ["a fill that is an object", { fill: { toString: "solid" } }],
+  ])("drops %s but keeps the shape", (_name, style) => {
+    const shape = parseShape("s1", { ...rect, ...style });
+    expect(shape).toEqual({ id: "s1", ...rect });
+  });
+
+  it("drops a fill from open shapes and a stroke width from notes and free text", () => {
+    for (const type of ["pen", "arrow", "line", "note", "text"]) {
+      expect(parseShape("s1", { ...rect, type, fill: "solid" })).not.toHaveProperty("fill");
+    }
+    for (const type of ["note", "text"]) {
+      expect(parseShape("s1", { ...rect, type, strokeWidth: 1 })).not.toHaveProperty("strokeWidth");
+    }
+    expect(parseShape("p1", { ...rect, type: "pen", strokeWidth: 1 })?.strokeWidth).toBe(1);
+  });
+
   it("truncates a 10000-char note to 2000", () => {
     const shape = parseShape("n1", { ...rect, type: "note", text: "x".repeat(10_000) });
     expect(shape?.text).toHaveLength(BOARD_LIMITS.maxNoteChars);
@@ -86,18 +147,48 @@ describe("whiteboard awareness", () => {
   const user = { name: "ann", color: "#ffffff" };
 
   it("accepts pointer, selection, drag and tool", () => {
-    const state = { user, pointer: { x: 1, y: 2 }, selected: "a", dragging: { id: "a", at: 1 }, tool: "pen" };
+    const state = {
+      user,
+      pointer: { x: 1, y: 2 },
+      selection: { ids: ["a", "b"] },
+      dragging: { ids: ["a", "b"], at: 1 },
+      tool: "pen",
+    };
     expect(awarenessStateSchema.safeParse(state).success).toBe(true);
     expect(
-      awarenessStateSchema.safeParse({ user, pointer: null, selected: null, dragging: null, tool: null }).success,
+      awarenessStateSchema.safeParse({ user, pointer: null, selection: null, dragging: null, tool: null }).success,
     ).toBe(true);
+    expect(awarenessStateSchema.safeParse({ user, selection: { ids: [] } }).success).toBe(true);
+  });
+
+  it("accepts the line, diamond and text tools", () => {
+    for (const tool of ["line", "diamond", "text"])
+      expect(awarenessStateSchema.safeParse({ user, tool }).success).toBe(true);
+  });
+
+  it("accepts a selection and a drag of exactly 50 full-length ids", () => {
+    const ids = Array.from({ length: BOARD_LIMITS.maxSelection }, (_, i) => String(i).padStart(64, "f"));
+    expect(awarenessStateSchema.safeParse({ user, selection: { ids }, dragging: { ids, at: 1 } }).success).toBe(true);
   });
 
   it.each([
     ["NaN pointer", { user, pointer: { x: Number.NaN, y: 0 } }],
     ["out-of-range pointer", { user, pointer: { x: 1e9, y: 0 } }],
     ["unknown tool", { user, tool: "lasso" }],
-    ["long selection", { user, selected: "x".repeat(65) }],
+    ["over-long selected id", { user, selection: { ids: ["x".repeat(65)] } }],
+    ["empty selected id", { user, selection: { ids: [""] } }],
+    ["non-string selected id", { user, selection: { ids: [42] } }],
+    ["object selected id", { user, selection: { ids: [{ toString: "a" }] } }],
+    ["more than 50 selected ids", { user, selection: { ids: Array.from({ length: 51 }, (_, i) => `s${i}`) } }],
+    ["selection that is not a list", { user, selection: { ids: "a" } }],
+    ["bare list as selection", { user, selection: ["a"] }],
+    ["extra key in selection", { user, selection: { ids: ["a"], owner: "eve" } }],
+    ["the old single selected field", { user, selected: "a" }],
+    ["empty drag", { user, dragging: { ids: [], at: 1 } }],
+    ["more than 50 dragged ids", { user, dragging: { ids: Array.from({ length: 51 }, (_, i) => `s${i}`), at: 1 } }],
+    ["non-string dragged id", { user, dragging: { ids: [null], at: 1 } }],
+    ["drag without a time", { user, dragging: { ids: ["a"] } }],
+    ["extra key in drag", { user, dragging: { ids: ["a"], at: 1, name: "Alice" } }],
     ["unknown key", { user, admin: true }],
   ])("rejects %s", (_name, state) => expect(awarenessStateSchema.safeParse(state).success).toBe(false));
 });

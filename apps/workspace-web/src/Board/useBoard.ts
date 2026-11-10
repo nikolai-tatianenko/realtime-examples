@@ -1,12 +1,25 @@
 import type { DocSession } from "@realtime/collab-editor";
-import { awarenessStateSchema, type DocPeer, type Shape, type Tool } from "@realtime/protocol";
+import {
+  awarenessStateSchema,
+  BOARD_LIMITS,
+  FILLABLE_TYPES,
+  STROKED_TYPES,
+  type DocPeer,
+  type Fill,
+  type Shape,
+  type ShapeType,
+  type StrokeWidth,
+  type Tool,
+} from "@realtime/protocol";
 import {
   addShape,
   bringToFront,
   copyShapes,
   deleteShape,
   observeShapes,
+  pasteFits,
   pasteShapes,
+  readShapeById,
   readShapes,
   setNoteText,
   splitStroke,
@@ -19,14 +32,21 @@ import {
   WORLD_MAX,
   WORLD_MIN,
   changedKeys,
+  clampGroupDelta,
+  fitText,
   hitTest,
+  isResizable,
   moveShapePatch,
   normalizeRect,
+  placedShapeBox,
   resizeShapePatch,
   reuseShapes,
+  shapesInRect,
   strokeToShape,
+  textBox,
   type HandleId,
   type Point,
+  type Rect,
 } from "./geometry";
 import { cycleSelection, type ShortcutAction } from "./shortcuts";
 import { useNotices, type LocalActivity, type WrittenPosition } from "./useNotices";
@@ -49,19 +69,26 @@ export interface RemotePointer {
   tool: Tool | null;
 }
 
-/** A shape another person has selected, already validated. */
+/** The shapes another person has selected, already validated. */
 export interface PeerSelection {
   /** The awareness client id, for React keys. */
   clientId: number;
-  shapeId: string;
+  /** At most `BOARD_LIMITS.maxSelection` ids, as they published them. */
+  shapeIds: string[];
   name: string;
   color: string;
+}
+
+/** Keys held with a pointer press. */
+export interface PointerModifiers {
+  /** Shift: a click adds or removes a shape, a marquee adds to the selection. */
+  shiftKey?: boolean;
 }
 
 /** Pointer handlers in world coordinates; the view converts from client pixels. */
 export interface BoardHandlers {
   /** `handle` is the resize handle under the pointer, when there is one. */
-  onPointerDown(p: Point, handle?: HandleId): void;
+  onPointerDown(p: Point, handle?: HandleId, mods?: PointerModifiers): void;
   onPointerMove(p: Point): void;
   onPointerUp(p: Point): void;
   onPointerLeave(): void;
@@ -83,16 +110,41 @@ const POINTER_INTERVAL_MS = Math.ceil(1000 / 30);
 const WRITE_INTERVAL_MS = 33;
 const NOTE_SIZE = { w: 240, h: 140 };
 
-/** A move or resize of an existing shape, with the shape as it was when the gesture began. */
-type Gesture = { id: string; start: Point; orig: Shape; written: Set<string>; lastWritten: WrittenPosition } & (
-  | { kind: "move" }
-  | { kind: "resize"; handle: HandleId }
+/** One shape of a move: as it was when the move began, the keys written so far and the last position written. */
+type MoveItem = { orig: Shape; written: Set<string>; lastWritten: WrittenPosition };
+
+/**
+ * A move of one shape or a whole selection, or a resize of one shape, with the shapes as they were when it began.
+ * `click` is what a press on an already selected shape selects when it turns out to be a click, not a drag.
+ */
+type Gesture = { start: Point } & (
+  | { kind: "move"; items: MoveItem[]; click?: string }
+  | { kind: "resize"; handle: HandleId; orig: Shape; written: Set<string> }
 );
 
-type Drag = { kind: "pen"; points: number[] } | { kind: "rect" | "ellipse" | "arrow"; start: Point };
+const gestureIds = (g: Gesture): string[] => (g.kind === "move" ? g.items.map((i) => i.orig.id) : [g.orig.id]);
 
-function draftFor(kind: "rect" | "ellipse" | "arrow", a: Point, b: Point, color: string): DraftShape {
-  if (kind === "arrow") return { type: "arrow", x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y, color };
+/** A marquee being dragged on empty space; `base` is the selection it adds to (Shift), empty otherwise. */
+type Marquee = { start: Point; base: readonly string[] };
+
+/** Shapes dragged out from corner to corner. */
+type BoxKind = "rect" | "ellipse" | "diamond" | "arrow" | "line";
+const BOX_KINDS: readonly Tool[] = ["rect", "ellipse", "diamond", "arrow", "line"];
+
+type Drag = { kind: "pen"; points: number[] } | { kind: BoxKind; start: Point };
+
+/**
+ * The tool to hold after `tool` has created a shape: a shape tool hands back to Select (the new shape is selected, as
+ * in Figma), so the next press can move or resize it. The pen keeps drawing; text and note keep their tool because
+ * their text field is open and switching tools would close it.
+ */
+export function toolAfterCreate(tool: Tool): Tool {
+  return BOX_KINDS.includes(tool) ? "select" : tool;
+}
+
+/** An arrow or a line keeps its direction as a signed size; the other shapes are the box between the two corners. */
+function draftFor(kind: BoxKind, a: Point, b: Point, color: string): DraftShape {
+  if (kind === "arrow" || kind === "line") return { type: kind, x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y, color };
   return { type: kind, ...normalizeRect(a, b), color };
 }
 
@@ -105,13 +157,18 @@ function draftFor(kind: "rect" | "ellipse" | "arrow", a: Point, b: Point, color:
  * @param zoom The camera zoom: a drag must travel 3 screen pixels, which is `3 / zoom` world units.
  */
 export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom = 1) {
-  const [shapes, setShapes] = useState<Shape[]>(() => readShapes(board));
+  const [shapes, setShapes] = useState<Shape[]>(() => readShapes(board).map(fitText));
   const [tool, setToolState] = useState<Tool>("select");
   const [draftStroke, setDraftStroke] = useState<number[] | null>(null);
   const [draftShape, setDraftShape] = useState<DraftShape | null>(null);
   const [pointers, setPointers] = useState<RemotePointer[]>([]);
   const [peerSelections, setPeerSelections] = useState<PeerSelection[]>([]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  /** The marquee rectangle on screen, in world units, or `null`. */
+  const [marquee, setMarquee] = useState<Rect | null>(null);
+  /** Who holds a shape of the drag that was just refused, so the view can say so; cleared by the next press. */
+  const [refusedBy, setRefusedBy] = useState<string | null>(null);
+  const marqueeRef = useRef<Marquee | null>(null);
   const drag = useRef<Drag | null>(null);
   const gesture = useRef<Gesture | null>(null);
   /** A press on a shape that has not moved far enough to count as a drag yet; a click never becomes a gesture. */
@@ -131,28 +188,35 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
   const [historyState, setHistory] = useState({ canUndo: false, canRedo: false });
   // What the user is doing, read lazily by the notices. `useNotices` is called before `useSelection` and before the
   // gesture observer below, so its remote-delete check runs first, while the deleted shape is still selected/dragged.
-  const latest = useRef<{ selectedId: string | null; editingId: string | null; select(id: string | null): void }>({
-    selectedId: null,
-    editingId: null,
-    select: () => {},
-  });
+  const latest = useRef<{
+    selectedIds: readonly string[];
+    editingId: string | null;
+    select: LocalActivity["select"];
+  }>({ selectedIds: [], editingId: null, select: () => {} });
   const activity = useMemo<LocalActivity>(
     () => ({
       awareness,
-      current: () => [latest.current.selectedId, latest.current.editingId, gesture.current?.id ?? null],
-      select: (id) => latest.current.select(id),
+      current: () => [
+        ...latest.current.selectedIds,
+        latest.current.editingId,
+        ...(gesture.current ? gestureIds(gesture.current) : []),
+      ],
+      select: (target) => latest.current.select(target),
     }),
     [awareness],
   );
   const notices = useNotices(board, activity);
-  const { touch, moveStarted, moveEnded } = notices;
+  const { touch, moveStarted, movesEnded } = notices;
   const selection = useSelection(board, awareness);
-  const { selectedId, select, beginDrag, endDrag, lockedByOther } = selection;
-  latest.current = { selectedId, editingId: editingNoteId, select };
+  const { selectedIds, selectedId, select, toggle, beginDrag, endDrag, lockedByOther } = selection;
+  latest.current = { selectedIds, editingId: editingNoteId, select };
+  const selectedRef = useRef(selectedIds);
+  selectedRef.current = selectedIds;
 
   useEffect(() => {
-    // Unchanged shapes keep their object, so a move of one shape re-renders only that shape.
-    const read = () => setShapes((prev) => reuseShapes(prev, readShapes(board)));
+    // Unchanged shapes keep their object, so a move of one shape re-renders only that shape. Free text is sized to its
+    // text here, on every screen alike, instead of writing a size that two typists would race on.
+    const read = () => setShapes((prev) => reuseShapes(prev, readShapes(board).map(fitText)));
     read();
     return observeShapes(board, read);
   }, [board]);
@@ -169,9 +233,9 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
         if (id === awareness.clientID) continue;
         const parsed = awarenessStateSchema.safeParse(state);
         if (!parsed.success || !parsed.data.user) continue;
-        const { user, pointer, selected, tool } = parsed.data;
+        const { user, pointer, selection: theirs, tool } = parsed.data;
         if (pointer) next.push({ id, ...user, ...pointer, tool: tool ?? null });
-        if (selected) selections.push({ clientId: id, shapeId: selected, ...user });
+        if (theirs && theirs.ids.length > 0) selections.push({ clientId: id, shapeIds: [...theirs.ids], ...user });
       }
       setPointers(next);
       setPeerSelections((prev) => (JSON.stringify(prev) === JSON.stringify(selections) ? prev : selections));
@@ -215,7 +279,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
 
   // Throttled live writes: the first goes out at once, later ones at most every 33 ms, and the last one lands.
   const write = useRef<{
-    pending: { id: string; patch: ShapePatch } | null;
+    /** The patch per shape still to write; a group move writes every shape in one transaction. */
+    pending: Map<string, ShapePatch> | null;
     last: number;
     timer: ReturnType<typeof setTimeout> | null;
   }>({ pending: null, last: 0, timer: null });
@@ -231,11 +296,13 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     cancelWrite();
     if (!pending) return;
     w.last = Date.now();
-    updateShape(board, pending.id, pending.patch);
+    board.doc.transact(() => {
+      for (const [id, patch] of pending) updateShape(board, id, patch);
+    }, board.origin);
   }, [board, cancelWrite]);
-  const writeLive = (id: string, patch: ShapePatch) => {
+  const writeLive = (patches: Map<string, ShapePatch>) => {
     const w = write.current;
-    w.pending = { id, patch };
+    w.pending = patches;
     if (w.timer) return;
     const wait = WRITE_INTERVAL_MS - (Date.now() - w.last);
     if (wait <= 0) flushWrite();
@@ -250,25 +317,28 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
       if (commit) flushWrite();
       else cancelWrite();
       gesture.current = null;
-      if (commit) touch(g.id); // a gesture ended by a delete must not mark the dead id as touched
-      if (g.kind === "move") moveEnded(g.id, commit ? g.lastWritten : {});
+      if (commit) for (const id of gestureIds(g)) touch(id); // a gesture ended by a delete must not touch dead ids
+      if (g.kind === "move") {
+        movesEnded(new Map(g.items.map((i) => [i.orig.id, commit ? i.lastWritten : {}])));
+      }
       board.undo.captureTimeout = savedCaptureTimeout.current;
       board.undo.stopCapturing();
       endDrag();
     },
-    [board, cancelWrite, endDrag, flushWrite, touch, moveEnded],
+    [board, cancelWrite, endDrag, flushWrite, touch, movesEnded],
   );
 
   useEffect(() => () => endGesture(false), [endGesture]);
 
-  // Delete wins: when someone else deletes the shape being moved or resized, the gesture ends (the notice is made by
+  // Delete wins: when someone else deletes a shape being moved or resized, the gesture ends (the notice is made by
   // `useNotices`, which saw the delete first), so nothing keeps publishing a drag on a dead id.
   useEffect(
     () =>
       observeShapes(board, ({ deleted, local }) => {
         if (local) return;
-        if (candidate.current && deleted.includes(candidate.current.id)) candidate.current = null;
-        if (gesture.current && deleted.includes(gesture.current.id)) endGesture(false);
+        const hit = (g: Gesture | null) => !!g && gestureIds(g).some((id) => deleted.includes(id));
+        if (hit(candidate.current)) candidate.current = null;
+        if (hit(gesture.current)) endGesture(false);
       }),
     [board, endGesture],
   );
@@ -291,63 +361,97 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     };
   }, [board]);
 
+  const editingRef = useRef(editingNoteId);
+  editingRef.current = editingNoteId;
+  /**
+   * Closes the text field. Free text left empty is removed (there would be nothing to see or click); a note stays, as
+   * an empty note is still a visible note. Returns the id of the free text it removed, or `null`.
+   */
+  const closeEditor = useCallback((): string | null => {
+    const id = editingRef.current;
+    if (!id) return null;
+    touch(id);
+    editingRef.current = null;
+    setEditingNoteId(null);
+    const shape = readShapeById(board, id);
+    if (shape?.type !== "text" || shape.text) return null;
+    deleteShape(board, id);
+    return id;
+  }, [board, touch]);
+
   const setTool = useCallback(
     (next: Tool) => {
       endGesture(false);
       candidate.current = null;
       drag.current = null;
+      marqueeRef.current = null;
+      setMarquee(null);
       setDraftStroke(null);
       setDraftShape(null);
-      setEditingNoteId(null);
+      closeEditor();
       if (next !== "select") select(null);
       setToolState(next);
     },
-    [endGesture, select],
+    [endGesture, select, closeEditor],
   );
 
   /** Where the pointer was when the running gesture last wrote. */
   const lastGesturePoint = useRef<Point | null>(null);
   const startGesture = (next: Gesture) => {
-    if (!beginDrag(next.id)) return;
+    const ids = gestureIds(next);
+    // The lock covers every shape the gesture writes: one shape someone else holds refuses the whole drag.
+    if (!beginDrag(ids)) {
+      setRefusedBy(lockedByOther(ids)?.name ?? null);
+      return;
+    }
     board.undo.stopCapturing(); // one gesture is one undo step...
     savedCaptureTimeout.current = board.undo.captureTimeout;
     board.undo.captureTimeout = Infinity; // ...even when the pointer rests for more than the capture window
     gesture.current = next;
     lastGesturePoint.current = null;
-    touch(next.id);
-    if (next.kind === "move") moveStarted(next.id);
+    for (const id of ids) touch(id);
+    if (next.kind === "move") moveStarted(ids);
   };
 
-  const onPointerDown = (p: Point, handle?: HandleId) => {
+  const onPointerDown = (p: Point, handle?: HandleId, mods: PointerModifiers = {}) => {
     publishPointer(p);
+    setRefusedBy(null);
     if (tool === "select") {
       const current = shapesRef.current;
-      const selected = handle && current.find((s) => s.id === selectedId);
       if (handle) {
-        // A handle press never selects or moves; pen strokes have no resize.
-        if (selected && selected.type !== "pen") {
-          candidate.current = {
-            kind: "resize",
-            id: selected.id,
-            handle,
-            start: p,
-            orig: selected,
-            written: new Set(),
-            lastWritten: {},
-          };
+        // A handle press never selects or moves; handles exist for a single selection only; pen strokes and free
+        // text have none.
+        const selected = current.find((s) => s.id === selectedId);
+        if (selected && isResizable(selected.type)) {
+          candidate.current = { kind: "resize", handle, start: p, orig: selected, written: new Set() };
         }
         return;
       }
       const hit = hitTest(current, p.x, p.y);
-      select(hit);
-      const shape = current.find((s) => s.id === hit);
-      if (shape)
-        candidate.current = { kind: "move", id: shape.id, start: p, orig: shape, written: new Set(), lastWritten: {} };
+      const chosen = selectedRef.current;
+      if (mods.shiftKey) {
+        // Shift adds or removes the shape under the pointer, or, on empty space, starts a marquee that adds.
+        if (hit) toggle(hit);
+        else marqueeRef.current = { start: p, base: chosen };
+        return;
+      }
+      if (!hit) {
+        select(null);
+        marqueeRef.current = { start: p, base: [] };
+        return;
+      }
+      // A press on a shape of the selection moves the whole selection; on any other shape, selects and moves it.
+      const group = chosen.includes(hit) ? chosen : [hit];
+      if (!chosen.includes(hit)) select(hit);
+      const items = current
+        .filter((s) => group.includes(s.id))
+        .map((orig) => ({ orig, written: new Set<string>(), lastWritten: {} }));
+      candidate.current = { kind: "move", start: p, items, ...(group.length > 1 && { click: hit }) };
     } else if (tool === "pen") {
       drag.current = { kind: "pen", points: [p.x, p.y] };
       setDraftStroke([p.x, p.y]);
-    } else if (tool === "rect" || tool === "ellipse" || tool === "arrow") {
-      drag.current = { kind: tool, start: p };
+    } else if (BOX_KINDS.includes(tool)) {
+      drag.current = { kind: tool as BoxKind, start: p };
     }
   };
 
@@ -355,6 +459,12 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     publishPointer(p);
     const c = candidate.current;
     const minDrag = MIN_DRAG_PX / zoomRef.current;
+    const m = marqueeRef.current;
+    if (m) {
+      const far = Math.abs(p.x - m.start.x) >= minDrag || Math.abs(p.y - m.start.y) >= minDrag;
+      if (far || marquee) setMarquee(normalizeRect(m.start, p));
+      return;
+    }
     if (c && (Math.abs(p.x - c.start.x) >= minDrag || Math.abs(p.y - c.start.y) >= minDrag)) {
       candidate.current = null;
       startGesture(c);
@@ -367,18 +477,25 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
       const last = lastGesturePoint.current;
       if (last && last.x === p.x && last.y === p.y) return;
       lastGesturePoint.current = p;
-      const full =
-        g.kind === "move"
-          ? moveShapePatch(g.orig, p.x - g.start.x, p.y - g.start.y)
-          : resizeShapePatch(g.orig, g.handle, p);
-      // Only the properties this gesture changes: the rest stay whatever other people set meanwhile.
-      const patch = changedKeys(g.orig, full, g.written);
-      for (const key of Object.keys(patch)) g.written.add(key);
+      const patches = new Map<string, ShapePatch>();
       if (g.kind === "move") {
-        if (patch.x !== undefined) g.lastWritten.x = patch.x;
-        if (patch.y !== undefined) g.lastWritten.y = patch.y;
+        // The whole group moves by one delta, stopped at the world edge as one box.
+        const origs = g.items.map((i) => i.orig);
+        const { dx, dy } = clampGroupDelta(origs, p.x - g.start.x, p.y - g.start.y);
+        for (const item of g.items) {
+          // Only the properties this gesture changes: the rest stay whatever other people set meanwhile.
+          const patch = changedKeys(item.orig, moveShapePatch(item.orig, dx, dy), item.written);
+          for (const key of Object.keys(patch)) item.written.add(key);
+          if (patch.x !== undefined) item.lastWritten.x = patch.x;
+          if (patch.y !== undefined) item.lastWritten.y = patch.y;
+          patches.set(item.orig.id, patch);
+        }
+      } else {
+        const patch = changedKeys(g.orig, resizeShapePatch(g.orig, g.handle, p), g.written);
+        for (const key of Object.keys(patch)) g.written.add(key);
+        patches.set(g.orig.id, patch);
       }
-      writeLive(g.id, patch);
+      writeLive(patches);
       return;
     }
     if (candidate.current) return;
@@ -401,25 +518,43 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
       endGesture(true);
       return;
     }
-    if (candidate.current) {
+    const m = marqueeRef.current;
+    if (m) {
+      marqueeRef.current = null;
+      setMarquee(null);
+      const minDrag = MIN_DRAG_PX / zoomRef.current;
+      // A click on empty space only cleared the selection (or, with Shift, kept it).
+      if (Math.abs(p.x - m.start.x) >= minDrag || Math.abs(p.y - m.start.y) >= minDrag) {
+        select([...m.base, ...shapesInRect(shapesRef.current, m.start, p)]);
+      }
+      return;
+    }
+    const c = candidate.current;
+    if (c) {
       candidate.current = null; // a click: nothing written, no lock published
+      // A click (not a drag) on one shape of a group selects that shape alone.
+      if (c.kind === "move" && c.click) select(c.click);
       return;
     }
     const d = drag.current;
     drag.current = null;
     setDraftStroke(null);
     setDraftShape(null);
-    if (tool === "note") {
-      // A note is placed on release: on an existing note this edits it, on empty space it makes a new one.
-      const hit = hitTest(shapesRef.current, p.x, p.y);
-      const existing = shapesRef.current.find((s) => s.id === hit && s.type === "note");
+    if (tool === "note" || tool === "text") {
+      // A note or free text is placed on release: on an existing one of the same kind this edits it, on anything
+      // else it makes a new one. Free text left empty by the previous edit is removed first.
+      const removed = closeEditor();
+      const live = shapesRef.current.filter((s) => s.id !== removed);
+      const hit = hitTest(live, p.x, p.y);
+      const existing = live.find((s) => s.id === hit && s.type === tool);
       if (existing) {
         setEditingNoteId(existing.id);
         return;
       }
-      const x = Math.max(WORLD_MIN, Math.min(p.x, WORLD_MAX - NOTE_SIZE.w));
-      const y = Math.max(WORLD_MIN, Math.min(p.y, WORLD_MAX - NOTE_SIZE.h));
-      setEditingNoteId(addShape(board, { type: "note", x, y, ...NOTE_SIZE, color: me.color, text: "" }));
+      const size = tool === "note" ? NOTE_SIZE : textBox("");
+      const x = Math.max(WORLD_MIN, Math.min(p.x, WORLD_MAX - size.w));
+      const y = Math.max(WORLD_MIN, Math.min(p.y, WORLD_MAX - size.h));
+      setEditingNoteId(addShape(board, { type: tool, x, y, ...size, color: me.color, text: "" }));
       return;
     }
     if (!d) return;
@@ -434,15 +569,25 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
         }
       }, board.origin);
     } else {
-      const draft = draftFor(d.kind, d.start, p, me.color);
       const minDrag = MIN_DRAG_PX / zoomRef.current;
-      if (Math.abs(p.x - d.start.x) >= minDrag || Math.abs(p.y - d.start.y) >= minDrag) addShape(board, draft);
+      const dragged = Math.abs(p.x - d.start.x) >= minDrag || Math.abs(p.y - d.start.y) >= minDrag;
+      // A click (no drag) places a default-size shape centred on the press, the same size on screen at any zoom.
+      const shape = dragged
+        ? draftFor(d.kind, d.start, p, me.color)
+        : { type: d.kind, ...placedShapeBox(d.kind, d.start, zoomRef.current), color: me.color };
+      board.undo.stopCapturing(); // one new shape is one undo step, apart from any edit just before it
+      const id = addShape(board, shape);
+      board.undo.stopCapturing();
+      setTool(toolAfterCreate(d.kind));
+      select(id);
     }
   };
 
   const onPointerCancel = useCallback(() => {
     drag.current = null;
     candidate.current = null;
+    marqueeRef.current = null;
+    setMarquee(null);
     setDraftStroke(null);
     setDraftShape(null);
     // A cancelled move keeps the position already written (moves are live and shared) and frees the lock.
@@ -466,10 +611,23 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     redo: () => void (!gesture.current && board.undo.redo()),
   };
 
+  /** Deletes every selected shape in one transaction: one undo step, and one notice for whoever was editing them. */
   const deleteSelected = () => {
-    if (!selectedId) return;
-    deleteShape(board, selectedId);
+    const ids = selectedRef.current;
+    if (ids.length === 0) return;
+    board.doc.transact(() => {
+      for (const id of ids) deleteShape(board, id);
+    }, board.origin);
     select(null);
+  };
+
+  /** Selects every shape, topmost first when there are more than the selection cap. */
+  const selectAll = () => {
+    const ids = shapesRef.current.map((s) => s.id);
+    if (ids.length === 0) return false;
+    if (tool !== "select") setTool("select");
+    select(ids.slice(-BOARD_LIMITS.maxSelection));
+    return true;
   };
 
   const copy = (ids: readonly string[]) => {
@@ -480,11 +638,10 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     }
   };
 
-  /** Adds copies of `shapes` moved by (`dx`,`dy`), selects the topmost copy and returns the new ids. */
+  /** Adds copies of `shapes` moved by (`dx`,`dy`), selects all the copies and returns the new ids. */
   const placeCopies = (shapes: Shape[], dx: number, dy: number) => {
     const ids = pasteShapes(board, shapes, dx, dy);
-    const last = ids[ids.length - 1];
-    if (last) select(last);
+    if (ids.length > 0) select(ids);
     return ids;
   };
 
@@ -524,6 +681,24 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     }, board.origin);
   };
 
+  /**
+   * Adds shapes read from an import under new ids, on top, in one transaction: one undo step, kept apart from any edit
+   * made just before. The board never grows past `maxShapes`; returns how many were added. Selects them (up to the
+   * selection cap). Returns `"doc-full"` and writes nothing when the doc-server would refuse the import's update (one
+   * frame too large, or the document past its size cap): applied anyway, it would live only on this replica.
+   */
+  const importShapes = (shapes: readonly Shape[]): number | "doc-full" => {
+    if (!pasteFits(board, shapes, 0, 0)) return "doc-full";
+    board.undo.stopCapturing();
+    const ids = pasteShapes(board, shapes, 0, 0);
+    board.undo.stopCapturing();
+    if (ids.length > 0) {
+      if (tool !== "select") setTool("select");
+      select(ids.slice(-BOARD_LIMITS.maxSelection));
+    }
+    return ids.length;
+  };
+
   const onAction = (action: ShortcutAction): boolean => {
     switch (action.type) {
       case "tool":
@@ -533,29 +708,32 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
       case "redo":
         return false;
       case "escape": {
-        if (!selectedId && tool === "select") return false;
-        if (selectedId) select(null);
+        const any = selectedIds.length > 0;
+        if (!any && tool === "select") return false;
+        if (any) select(null);
         if (tool !== "select") setTool("select");
         return true;
       }
       case "delete":
-        if (!selectedId) return false;
+        if (selectedIds.length === 0) return false;
         deleteSelected();
         return true;
       case "nudge":
-        if (!selectedId) return false;
-        nudge([selectedId], action.dx, action.dy);
+        if (selectedIds.length === 0) return false;
+        nudge(selectedIds, action.dx, action.dy);
         return true;
       case "duplicate":
-        if (!selectedId) return false;
-        duplicate([selectedId]);
+        if (selectedIds.length === 0) return false;
+        duplicate(selectedIds);
         return true;
       case "copy":
-        if (!selectedId) return false;
-        copy([selectedId]);
+        if (selectedIds.length === 0) return false;
+        copy(selectedIds);
         return true;
       case "paste":
         return paste();
+      case "selectAll":
+        return selectAll();
       case "cycle": {
         if (tool !== "select") return false;
         const next = cycleSelection(
@@ -569,18 +747,39 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     }
   };
 
+  /**
+   * Runs `fn` on every selected shape, bottom to top, in one transaction (one undo step). With `types`, only on the
+   * selected shapes of those types.
+   */
+  const eachSelected = (fn: (id: string) => void, types?: readonly ShapeType[]) => {
+    const ids = new Set(selectedRef.current);
+    const targets = shapesRef.current.filter((s) => ids.has(s.id) && (!types || types.includes(s.type)));
+    if (targets.length === 0) return;
+    board.doc.transact(() => {
+      for (const s of targets) fn(s.id);
+    }, board.origin);
+  };
+
   return {
+    /** Every selected shape id; `selectedId` is the id when exactly one is selected (resize handles need that). */
+    selectedIds,
     selectedId,
     /** Shapes other people are dragging right now, by id. */
     locks: selection.locks,
+    /** The marquee being dragged, in world units, or `null`. */
+    marquee,
+    /** The name of whoever holds a shape of the drag just refused, or `null`. */
+    refusedBy,
     select,
     actions: {
-      setColor: (color: string) => {
-        if (selectedId) updateShape(board, selectedId, { color });
-      },
-      bringToFront: () => {
-        if (selectedId) bringToFront(board, selectedId);
-      },
+      setColor: (color: string) => eachSelected((id) => updateShape(board, id, { color })),
+      /** Writes `strokeWidth` alone, so a concurrent move, resize or recolour of the same shape still merges. */
+      setStrokeWidth: (strokeWidth: StrokeWidth) =>
+        eachSelected((id) => updateShape(board, id, { strokeWidth }), STROKED_TYPES),
+      /** Writes `fill` alone, on closed shapes only. */
+      setFill: (fill: Fill) => eachSelected((id) => updateShape(board, id, { fill }), FILLABLE_TYPES),
+      // Bottom to top, so the selected shapes keep their order among themselves on top of the rest.
+      bringToFront: () => eachSelected((id) => bringToFront(board, id)),
       deleteSelected,
     },
     shapes,
@@ -592,17 +791,15 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     peerSelections,
     editingNoteId,
     /**
-     * Writes the text of a note through the model (a minimal edit, so concurrent typing merges). `base` is the text
+     * Writes the text of a note or free text through the model (a minimal edit, so concurrent typing merges). `base` is the text
      * the field showed; without it a remote edit that arrived after that would be read as deleted by this user.
      */
     setNoteText: (id: string, text: string, base?: string) => {
       touch(id);
       setNoteText(board, id, text, base);
     },
-    stopEditing: () => {
-      if (editingNoteId) touch(editingNoteId);
-      setEditingNoteId(null);
-    },
+    /** Closes the text field; free text left empty is removed. */
+    stopEditing: () => void closeEditor(),
     /** Conflict notices (`notices`), and `dismiss` / `restore` for them. */
     notices: notices.notices,
     dismissNotice: notices.dismiss,
@@ -613,6 +810,7 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     duplicate,
     copy,
     paste,
+    importShapes,
     nudge,
     handlers: {
       onPointerDown,

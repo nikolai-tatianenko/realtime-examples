@@ -60,7 +60,7 @@ describe("useNotices deleted", () => {
     expect(result.current.notices[0]).toMatchObject({
       kind: "deleted",
       message: "Someone deleted a shape you were editing",
-      copy: { id, type: "rect", x: 10, y: 20, w: 100, h: 50, color: "#2563eb" },
+      copies: [{ id, type: "rect", x: 10, y: 20, w: 100, h: 50, color: "#2563eb" }],
     });
   });
 
@@ -97,7 +97,7 @@ describe("useNotices deleted", () => {
     active = [id];
     act(() => void deleteShape(theirs, id));
     sync(theirs, mine);
-    expect(result.current.notices[0]!.copy).toMatchObject({ x: 400 });
+    expect(result.current.notices[0]!.copies).toMatchObject([{ x: 400 }]);
   });
 
   it("shows nothing when someone deletes a shape I never touched", () => {
@@ -141,10 +141,43 @@ describe("useNotices deleted", () => {
       sync(theirs, mine);
     }
     expect(result.current.notices).toHaveLength(5);
-    expect(result.current.notices.map((n) => n.copy!.id)).toEqual(ids.slice(2));
+    expect(result.current.notices.map((n) => n.copies!.map((c) => c.id))).toEqual(ids.slice(2).map((id) => [id]));
     act(() => result.current.dismiss(result.current.notices[0]!.id));
     expect(result.current.notices).toHaveLength(4);
     expect(readShapes(mine)).toHaveLength(0);
+  });
+
+  it("gives one notice for several shapes I was editing that someone deleted at once, and Restore brings back each", () => {
+    const a = sharedRect();
+    const b = addShape(mine, { type: "note", x: 300, y: 40, w: 240, h: 140, color: "#ca8a04", text: "Plan B" });
+    const untouched = sharedRect();
+    sync(mine, theirs);
+    const { result } = setup();
+    active = [a, b];
+    act(() => theirs.doc.transact(() => [a, b, untouched].forEach((id) => deleteShape(theirs, id)), theirs.origin));
+    sync(theirs, mine);
+    expect(result.current.notices).toHaveLength(1);
+    expect(result.current.notices[0]).toMatchObject({
+      kind: "deleted",
+      message: "Someone deleted 2 shapes you were editing",
+      copies: [
+        { id: a, type: "rect" },
+        { id: b, type: "note", text: "Plan B" },
+      ],
+    });
+    mine.undo.stopCapturing();
+    act(() => result.current.restore(result.current.notices[0]!.id));
+    const restored = readShapes(mine);
+    expect(restored.map(({ type, x, y, text }) => ({ type, x, y, text }))).toEqual([
+      { type: "rect", x: 10, y: 20, text: undefined },
+      { type: "note", x: 300, y: 40, text: "Plan B" },
+    ]);
+    expect(restored.map((s) => s.id)).not.toContain(a);
+    expect(restored.map((s) => s.id)).not.toContain(b);
+    expect(select).toHaveBeenCalledWith(restored.map((s) => s.id));
+    expect(result.current.notices).toEqual([]);
+    act(() => void mine.undo.undo()); // the whole Restore is one undo step
+    expect(readShapes(mine)).toEqual([]);
   });
 
   it("unsubscribes its board observer on unmount", () => {
@@ -165,7 +198,7 @@ describe("useNotices deleted", () => {
     active = [ids[0]!];
     act(() => void deleteShape(theirs, ids[0]!));
     sync(theirs, mine);
-    expect(result.current.notices[0]!.copy).toMatchObject({ x: 190 }); // the latest local edit, from the cache
+    expect(result.current.notices[0]!.copies).toMatchObject([{ x: 190 }]); // the latest local edit, from the cache
   });
 });
 
@@ -173,7 +206,9 @@ describe("useNotices moved", () => {
   const rect = () => addShape(mine, { type: "rect", x: 100, y: 100, w: 50, h: 50, color: "#2563eb" });
   /** The state another client publishes while dragging `id`. */
   const peerDrags = (id: string, name = "Ben") => {
-    awareness.getStates().set(9, { user: { name, color: "#0044aa" }, dragging: { id, at: Date.now() } } as never);
+    awareness
+      .getStates()
+      .set(9, { user: { name, color: "#0044aa" }, dragging: { ids: [id], at: Date.now() } } as never);
     act(() => awareness.emit("change", [{ added: [9], updated: [], removed: [] }, "test"]));
   };
   /** A write that arrives from another peer (not a local transaction). */
@@ -290,6 +325,60 @@ describe("useNotices moved", () => {
     remoteWrite(id, { x: 640 });
     act(() => void vi.advanceTimersByTime(500));
     expect(result.current.notices).toHaveLength(1);
+  });
+
+  it("names the peer once when a group drag loses on several shapes", () => {
+    const a = rect();
+    const b = rect();
+    const { result } = setup();
+    act(() => result.current.moveStarted([a, b]));
+    peerDrags(b);
+    act(() => mine.doc.transact(() => [a, b].forEach((id) => updateShape(mine, id, { x: 300, y: 200 })), mine.origin));
+    act(() =>
+      result.current.movesEnded(
+        new Map([
+          [a, { x: 300, y: 200 }],
+          [b, { x: 300, y: 200 }],
+        ]),
+      ),
+    );
+    remoteWrite(a, { x: 640 });
+    remoteWrite(b, { x: 640 });
+    act(() => void vi.advanceTimersByTime(500));
+    expect(result.current.notices).toHaveLength(1);
+    expect(result.current.notices[0]!.message).toBe(
+      "Ben moved that shape at the same time; the board kept their position",
+    );
+  });
+
+  it("reports a group drag lost on one member only, and stays quiet when I wrote to that member since", () => {
+    const a = rect();
+    const b = rect();
+    const { result } = setup();
+    const end = () =>
+      act(() =>
+        result.current.movesEnded(
+          new Map([
+            [a, { x: 300 }],
+            [b, { x: 300 }],
+          ]),
+        ),
+      );
+    act(() => result.current.moveStarted([a, b]));
+    act(() => mine.doc.transact(() => [a, b].forEach((id) => updateShape(mine, id, { x: 300 })), mine.origin));
+    end();
+    remoteWrite(b, { x: 1 });
+    act(() => void vi.advanceTimersByTime(500));
+    expect(result.current.notices).toHaveLength(1);
+
+    act(() => result.current.dismiss(result.current.notices[0]!.id));
+    act(() => result.current.moveStarted([a, b]));
+    act(() => mine.doc.transact(() => [a, b].forEach((id) => updateShape(mine, id, { x: 300 })), mine.origin));
+    end();
+    act(() => void updateShape(mine, b, { x: 301 })); // my own nudge of b explains its position
+    remoteWrite(b, { x: 1 });
+    act(() => void vi.advanceTimersByTime(500));
+    expect(result.current.notices).toEqual([]);
   });
 
   it("clears the timer on unmount", () => {

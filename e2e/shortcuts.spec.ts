@@ -84,6 +84,9 @@ test("a keyboard-only user can select shapes with Tab and the other person sees 
 
   await alice.page.getByTestId("tool-select").click();
   await alice.page.getByTestId("board-surface").focus();
+  // A new shape is selected when it is drawn; Escape clears that, so Tab starts from the bottom shape.
+  await alice.page.keyboard.press("Escape");
+  await expect(alice.page.getByTestId("shape-toolbar")).toHaveCount(0);
   await alice.page.keyboard.press("Tab");
   await expect(alice.page.getByTestId("selection-status")).toContainText("rectangle");
   await expect(bob.page.getByTestId("peer-selection")).toBeVisible();

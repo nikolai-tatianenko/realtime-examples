@@ -64,3 +64,26 @@ Unit tests run two Yjs replicas in memory and exchange updates in both orders; t
 | Hostile content cannot break a client | `board.test.ts` "readShapes skips hostile shapes"; `packages/protocol/src/whiteboard.test.ts`; `apps/doc-server/src/server.test.ts` (size and struct caps, oversized frames)                                                                                                                                                                                | `conflicts.spec.ts` "a hostile shape written by one client leaves the other usable"                                                                        |
 
 The end-to-end races are forced by disconnecting one user's provider, acting in both windows, then reconnecting, so after the reconnect the writes arrive one after the other. That proves the lock outlines, the shared end position and the loser's notice in real browsers; the truly concurrent convergence is the unit test above.
+
+## Addendum: multi-select (2026-11-08)
+
+Selection is a set (Shift-click, a marquee on empty space that selects every shape it touches, Cmd/Ctrl+A). Every rule above holds for a set because a set gesture is just the single-shape gesture applied to each member inside one transaction:
+
+- **Per-property merge:** a group move writes only `x` and `y` of each member, so a concurrent recolour or resize of any member still merges. One group move is one transaction per write and one undo step; delete, duplicate, paste, nudge, recolour and bring to front of a set are one step each.
+- **Soft lock:** awareness carries `dragging: { ids, at }` and `selection: { ids }`, at most 50 ids of at most 64 characters, validated by the same schema on every client and in the server (the server's presence size cap is 8 KiB so a full selection plus a full drag fits). A drag is refused whole if anyone else holds a live lock on any member, and the holder is named.
+- **Delete wins:** a remote transaction that deletes several shapes this user was editing gives one notice; Restore re-creates each from its last copy under a new id, in one transaction.
+- **Lost-drag notice:** one check per group drag, naming the peer once; a local write to a member drops only that member from the check.
+- Resize stays single-shape: handles show only for a selection of one, so there is no group resize to conflict.
+
+Tests: `packages/whiteboard/src/locks.test.ts` (group lock, mixed selection), `apps/workspace-web/src/Board/useBoard.test.tsx` "useBoard multi-select", `useNotices.test.tsx` (multi-delete, group lost drag), `geometry.test.ts` (marquee hit-test), protocol and doc-server hostile-selection cases, and `e2e/multiselect.spec.ts` (two browsers).
+
+## Addendum: line, diamond, free text, stroke width and fill (2026-11-09)
+
+New shape types and styles follow the same rules; three choices were needed to keep them true:
+
+- **Line and diamond** are plain shapes. A line stores its direction as a signed `w`/`h`, like an arrow without a head; a diamond is the rhombus inside its box. Both merge per property like every other shape.
+- **Free text** (`type: "text"`) keeps its `text` as a `Y.Text`, so two people typing in it merge character by character, and it is edited through the same field as a note, with the same stale-edit rule. **Its size is never written.** It is worked out from the merged text on every screen (monospace, by characters and lines), so it always fits and two typists cannot race on a width, which they would if every keystroke wrote `w` and `h`. Free text left empty when its field closes is removed by that user (an ordinary delete: delete wins, and anyone typing in it at that moment gets the deleted notice with Restore).
+- **Stroke width and fill** are two more optional properties (`strokeWidth` 1, 2 or 4; `fill` `none` or `solid`, drawn in the shape's colour at 20 % opacity), each written alone, so restyling merges with a concurrent move, resize or recolour, and undo reverts only the property this user set. A shape without them draws as shapes always did (bold, hollow). **A value off the list is dropped, not fatal:** the shape still draws, with the defaults, so a peer cannot make a shape vanish for everyone by writing one bad style key. Each is kept only on the types it applies to (`strokeWidth` on stroked shapes, `fill` on rectangles, ellipses and diamonds).
+- **Hit-testing follows the outline** for ellipses, diamonds, lines and arrows, so a click in an empty corner of a shape's box reaches the shape behind it. Marquee selection still uses boxes.
+
+Tests: `packages/protocol/src/whiteboard.test.ts` (new types, style values dropped but shape kept, fields kept only where they apply), `packages/whiteboard/src/board.test.ts` "line, diamond and free text" and "stroke width and fill" (concurrent merge, undo keeps their fill, paste) and the extended hostile content case, `apps/workspace-web/src/Board/geometry.test.ts` "hitTest by shape" and "free text", `useBoard.test.tsx` "useBoard line, diamond and free text" and "useBoard stroke width and fill", and `e2e/board.spec.ts` "a line, a diamond and free text appear for the other user, and so do stroke width and fill".
