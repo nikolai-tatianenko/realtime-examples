@@ -1,0 +1,4 @@
+PASS  http://chat.localhost:1356/ -> chat-api.localhost:1356  sockets 2, frames 3
+PASS  http://doc.localhost:1356/?room=smoke -> sync.localhost:1356  sockets 2, frames 3
+PASS  http://table.localhost:1356/ -> table-api.localhost:1356  sockets 2, frames 1
+PASS  http://workspace.localhost:1356/ -> sync.localhost:1356  api 200

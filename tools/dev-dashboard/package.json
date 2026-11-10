@@ -1,0 +1,41 @@
+{
+  "name": "@realtime/dev-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The status task of `pnpm dev`: a live table of every app's named URL and whether it is up.",
+  "scripts": {
+    "dev": "node ../../scripts/dev-urls.mjs --watch",
+    "test": "node --test"
+  },
+  "nx": {
+    "name": "dashboard",
+    "targets": {
+      "test": {
+        "inputs": [
+          "default",
+          "{workspaceRoot}/scripts/**/*",
+          "{workspaceRoot}/apps/*/package.json"
+        ]
+      },
+      "dev": {
+        "readyWhen": null,
+        "dependsOn": [
+          {
+            "projects": [
+              "hub",
+              "web-chat",
+              "web-doc",
+              "web-table",
+              "web-workspace",
+              "ws-chat",
+              "ws-sync",
+              "ws-table"
+            ],
+            "target": "dev",
+            "waitFor": "started"
+          }
+        ]
+      }
+    }
+  }
+}

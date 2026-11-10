@@ -1,0 +1,43 @@
+
+> realtime-examples@2.0.0 typecheck <repo>
+> nx run-many -t typecheck && tsc -p e2e
+
+
+ NX   Running target typecheck for 11 projects:
+
+- @realtime/collab-editor
+- @realtime/whiteboard
+- @realtime/workspace-web
+- @realtime/protocol
+- @realtime/table-server
+- @realtime/chat-server
+- @realtime/doc-server
+- @realtime/table-web
+- @realtime/chat-web
+- @realtime/doc-web
+- @realtime/hub
+
+
+✔  nx run @realtime/whiteboard:typecheck
+✔  nx run @realtime/protocol:typecheck
+✔  nx run @realtime/collab-editor:typecheck
+✔  nx run @realtime/table-server:typecheck
+✔  nx run @realtime/chat-server:typecheck
+✔  nx run @realtime/doc-server:typecheck
+✔  nx run @realtime/workspace-web:typecheck
+✔  nx run @realtime/table-web:typecheck
+✔  nx run @realtime/chat-web:typecheck
+✔  nx run @realtime/doc-web:typecheck
+✔  nx run @realtime/hub:typecheck
+
+
+
+ NX   Successfully ran target typecheck for 11 projects
+
+
+Output of 11 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      16.7s
+  Cache:             0/11 hit (0%)
+  Critical path:     7.5s (1 task)
+  Recoverable time:  9.1s (55% of the run)

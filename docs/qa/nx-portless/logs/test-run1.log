@@ -1,0 +1,45 @@
+
+> realtime-examples@2.0.0 test <repo>
+> nx run-many -t test
+
+
+ NX   Running target test for 11 projects:
+
+- @realtime/collab-editor
+- @realtime/whiteboard
+- @realtime/workspace-web
+- @realtime/protocol
+- @realtime/table-server
+- @realtime/chat-server
+- @realtime/doc-server
+- @realtime/table-web
+- @realtime/chat-web
+- @realtime/doc-web
+- @realtime/hub
+
+
+✔  nx run @realtime/whiteboard:test
+✔  nx run @realtime/protocol:test
+✔  nx run @realtime/collab-editor:test
+✔  nx run @realtime/table-server:test
+✔  nx run @realtime/chat-server:test
+✔  nx run @realtime/workspace-web:test
+✔  nx run @realtime/chat-web:test
+✔  nx run @realtime/doc-server:test
+✔  nx run @realtime/table-web:test
+✔  nx run @realtime/doc-web:test
+✔  nx run @realtime/hub:test
+
+
+
+ NX   Successfully ran target test for 11 projects
+
+
+Output of 11 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      40.7s
+  Cache:             0/11 hit (0%)
+  Critical path:     27.7s (1 task)
+  Recoverable time:  13.0s (32% of the run)
+
+  Recommendation: Increase parallelism to recover up to 13.0s → https://nx.dev/docs/concepts/ci-concepts/parallelization-distribution?utm_source=nx-cli&utm_medium=cli&utm_campaign=performance-report&utm_content=parallelization.

@@ -1,0 +1,59 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "neverConnectToCloud": true,
+  "analytics": false,
+  "cacheDirectory": ".nx/cache",
+  "tui": {
+    "enabled": true,
+    "autoExit": 3
+  },
+  "defaultBase": "main",
+  "namedInputs": {
+    "sharedGlobals": ["{workspaceRoot}/tsconfig.base.json", "{workspaceRoot}/pnpm-lock.yaml"],
+    "default": ["{projectRoot}/**/*", "sharedGlobals"],
+    "production": [
+      "default",
+      "!{projectRoot}/**/*.test.{ts,tsx}",
+      "!{projectRoot}/**/setupTests.ts",
+      "!{projectRoot}/vitest.config.ts",
+      "!{projectRoot}/.env.example",
+      "!{projectRoot}/data/**/*"
+    ]
+  },
+  "targetDefaults": {
+    "build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "production",
+        "^production",
+        {
+          "env": "NEXT_PUBLIC_E2E"
+        }
+      ],
+      "outputs": ["{projectRoot}/dist", "{projectRoot}/.next", "!{projectRoot}/.next/cache"],
+      "cache": true
+    },
+    "typecheck": {
+      "inputs": ["default", "^production"],
+      "outputs": [],
+      "cache": true
+    },
+    "test": {
+      "inputs": ["default", "^production"],
+      "outputs": [],
+      "cache": true
+    },
+    "dev": {
+      "cache": false,
+      "continuous": true,
+      "readyWhen": {
+        "logMatches": " ready at http",
+        "timeout": 180000
+      }
+    },
+    "dev:ports": {
+      "cache": false,
+      "continuous": true
+    }
+  }
+}

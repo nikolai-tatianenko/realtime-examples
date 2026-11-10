@@ -1,36 +1,41 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { Project } from "../projects";
+import type { LinkedProject } from "../projects";
 import { HubView } from "./HubView";
 
-const ready = (id: string, over: Partial<Project> = {}): Project => ({
+const ready = (id: string, over: Partial<LinkedProject> = {}): LinkedProject => ({
   id,
   title: `Demo ${id}`,
   summary: `Summary ${id}`,
   proves: `Proves ${id}`,
-  stack: "Vite, React",
+  pattern: "crdt",
+  tech: ["Vite", "React"],
   status: "ready",
+  app: { name: id, port: 4000 },
   url: `http://localhost:4000/${id}`,
+  source: [`apps/${id}-web`],
   shot: `/shots/${id}.png`,
   ...over,
 });
-const planned: Project = {
+const planned: LinkedProject = {
   id: "later",
   title: "Later",
   summary: "Not yet",
   proves: "Something",
-  stack: "Next.js",
+  pattern: "broadcast",
+  tech: ["Next.js"],
+  source: [],
   status: "planned",
   note: "Waiting for approval.",
 };
 
 describe("HubView", () => {
-  it("lists every project with its title, summary and stack", () => {
+  it("lists every project with its title, summary and technology", () => {
     render(<HubView projects={[ready("a"), ready("b")]} states={{ a: "running", b: "running" }} />);
 
     expect(screen.getByRole("heading", { name: "Demo a" })).toBeInTheDocument();
     expect(screen.getByText("Summary b")).toBeInTheDocument();
-    expect(screen.getAllByText("Vite, React")).toHaveLength(2);
+    expect(screen.getAllByText("Vite")).toHaveLength(2);
   });
 
   it("links a running demo and shows its screenshot with the address in the window bar", () => {
@@ -75,5 +80,31 @@ describe("HubView", () => {
     render(<HubView projects={[ready("a")]} states={{ a: "running" }} />);
 
     expect(screen.getByRole("link", { name: "Open the test lab" })).toHaveAttribute("href", "/lab");
+  });
+
+  it("groups the projects by realtime pattern, in the order of PATTERNS", () => {
+    render(
+      <HubView
+        projects={[ready("c", { pattern: "broadcast" }), ready("a"), ready("b", { pattern: "server-ordered" })]}
+        states={{}}
+      />,
+    );
+
+    const groups = screen.getAllByRole("region");
+    expect(groups.map((g) => g.getAttribute("data-test-id"))).toEqual([
+      "pattern-crdt",
+      "pattern-server-ordered",
+      "pattern-broadcast",
+    ]);
+    expect(within(groups[2]!).getByRole("heading", { name: "Demo c" })).toBeInTheDocument();
+  });
+
+  it("links every source folder of a project on GitHub", () => {
+    render(<HubView projects={[ready("a", { source: ["apps/a-web", "apps/a-server"] })]} states={{ a: "running" }} />);
+
+    const source = screen.getByTestId("source-a");
+    expect(within(source).getByRole("link", { name: "apps/a-server" }).getAttribute("href")).toMatch(
+      /github\.com\/nikolai-tatianenko\/realtime-examples\/tree\/.+\/apps\/a-server$/,
+    );
   });
 });

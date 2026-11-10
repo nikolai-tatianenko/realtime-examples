@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Project } from "../projects";
+import type { LinkedProject } from "../projects";
 
 export type ServiceState = "checking" | "running" | "stopped";
 
@@ -15,13 +15,13 @@ const TIMEOUT_MS = 2500;
  *
  * `projects` must be a stable reference (a module constant or memoised): a new array restarts the polling.
  */
-export function useServiceStatus(projects: Project[]): Record<string, ServiceState> {
+export function useServiceStatus(projects: LinkedProject[]): Record<string, ServiceState> {
   const [states, setStates] = useState<Record<string, ServiceState>>({});
 
   useEffect(() => {
     let active = true;
 
-    async function probe(project: Project): Promise<[string, ServiceState]> {
+    async function probe(project: LinkedProject): Promise<[string, ServiceState]> {
       if (!project.url) return [project.id, "stopped"];
       try {
         await fetch(project.url, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });

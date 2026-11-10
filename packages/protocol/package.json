@@ -16,5 +16,8 @@
   },
   "devDependencies": {
     "vitest": "^5.0.5"
+  },
+  "nx": {
+    "name": "lib-protocol"
   }
 }

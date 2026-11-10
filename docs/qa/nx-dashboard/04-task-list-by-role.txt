@@ -1,0 +1,50 @@
+
+ NX    9 dev tasks                                                                                                                                                                      Cache   Duration
+ │
+>│⠹    hub:dev (ready)                                                                                                                                                                      - Continuous
+ │⠹    ws-chat:dev (ready)                                                                                                                                                                  - Continuous
+ │⠹    ws-sync:dev (ready)                                                                                                                                                                  - Continuous
+ │⠹    ws-table:dev (ready)                                                                                                                                                                 - Continuous
+ │⠹    web-doc:dev (ready)                                                                                                                                                                  - Continuous
+ │⠹    web-workspace:dev (ready)                                                                                                                                                            - Continuous
+ │⠹    web-chat:dev (ready)                                                                                                                                                                 - Continuous
+ │⠹    dashboard:dev                                                                                                                                                                        - Continuous
+ │·    Waiting for task...
+ └
+  ✖    web-table:dev                                                                                                                                                                        -      10.7s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                    pin output: 1 or 2  show output: <enter>  filter: /  navigate: ↑ ↓  quit: q  help: ?

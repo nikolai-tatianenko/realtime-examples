@@ -1,0 +1,17 @@
+realtime-examples dev  8/8 up   proxy :1356 up   6:24:45 PM
+
+APP       NX PROJECT               URL                               PORT  STATE
+hub       @realtime/hub            http://hub.localhost:1356         4581  ● up
+chat      @realtime/chat-web       http://chat.localhost:1356        4480  ● up
+doc       @realtime/doc-web        http://doc.localhost:1356         4490  ● up
+table     @realtime/table-web      http://table.localhost:1356       4606  ● up
+workspace @realtime/workspace-web  http://workspace.localhost:1356   4536  ● up
+
+chat-api  @realtime/chat-server    http://chat-api.localhost:1356    4482  ● up
+sync      @realtime/doc-server     http://sync.localhost:1356        4117  ● up
+table-api @realtime/table-server   http://table-api.localhost:1356   4386  ● up
+
+Open the gallery: http://hub.localhost:1356
+
+
+

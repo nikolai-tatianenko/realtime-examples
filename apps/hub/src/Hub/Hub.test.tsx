@@ -28,4 +28,15 @@ describe("Hub", () => {
     expect(await screen.findByText("0 of 4 demos running")).toBeInTheDocument();
     expect(screen.getAllByText(/pnpm dev/)).toHaveLength(4);
   });
+
+  it("links each demo on its fixed port when the gallery is opened on a plain host", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response())),
+    );
+
+    render(<Hub />); // jsdom serves the page from http://localhost:3000
+
+    expect(await screen.findByTestId("open-chat")).toHaveAttribute("href", "http://localhost:5173/");
+  });
 });

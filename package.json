@@ -10,11 +10,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "turbo run dev --concurrency=12",
-    "build": "turbo run build",
-    "typecheck": "turbo run typecheck && tsc -p e2e",
-    "test": "turbo run test",
+    "dev": "nx run-many -t dev --parallel=20",
+    "dev:portless": "pnpm dev",
+    "dev:stream": "nx run-many -t dev --parallel=20 --outputStyle=stream",
+    "urls": "node scripts/dev-urls.mjs",
+    "dev:doctor": "node scripts/dev-doctor.mjs",
+    "dev:ports": "nx run-many -t dev:ports --parallel=20",
+    "build": "nx run-many -t build",
+    "typecheck": "nx run-many -t typecheck && tsc -p e2e",
+    "test": "nx run-many -t test",
     "lint": "eslint .",
+    "verify": "nx run-many -t typecheck && nx run-many -t test && nx run-many -t build && tsc -p e2e && eslint .",
+    "affected": "nx affected -t typecheck test build",
+    "graph": "nx graph",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "e2e": "playwright test"
@@ -28,8 +36,9 @@
     "eslint": "^9.35.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "globals": "^16.3.0",
+    "nx": "24.0.5",
+    "portless": "0.17.0",
     "prettier": "3.6.2",
-    "turbo": "2.5.8",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.43.0"
   }

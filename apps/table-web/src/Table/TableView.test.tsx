@@ -13,13 +13,21 @@ const props = (over: Partial<TableViewProps> = {}): TableViewProps => ({
   ...over,
 });
 
-describe("TableView", () => {
-  it("renders the full 26 x 100 grid with presence", () => {
-    render(<TableView {...props()} />);
+// Rendering and querying all 2 600 cells in jsdom takes about a second alone, but several seconds when other tasks share
+// the CPU (`pnpm verify` runs every package's tests at once); the default 5 s timeout made it fail on load alone.
+const FULL_GRID_TIMEOUT_MS = 30_000;
 
-    expect(screen.getAllByRole("textbox", { name: /^Cell / })).toHaveLength(2600);
-    expect(screen.getByRole("status")).toHaveTextContent("2 online");
-  });
+describe("TableView", () => {
+  it(
+    "renders the full 26 x 100 grid with presence",
+    () => {
+      render(<TableView {...props()} />);
+
+      expect(screen.getAllByRole("textbox", { name: /^Cell / })).toHaveLength(2600);
+      expect(screen.getByRole("status")).toHaveTextContent("2 online");
+    },
+    FULL_GRID_TIMEOUT_MS,
+  );
 
   it("shows remote values and who wrote them", () => {
     render(<TableView {...props({ cells: { B2: { value: "42", author: "bob" } } })} />);

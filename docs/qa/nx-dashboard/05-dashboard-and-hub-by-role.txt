@@ -1,0 +1,50 @@
+                                                                    ┌  ●  dashboard:dev  Press <tab> to focus output───────────────────────────────────────────────────────────────────────────────────┐
+ NX    9 dev tasks                                Cache   Duration  │                                                                                                                                  │
+ │                                                                  │  realtime-examples dev  7/8 up   proxy :1356 up   7:27:21 PM                                                                     │
+>│⠸    hub:dev [2] (ready)                            - Continuous  │                                                                                                                                  │
+ │⠸    ws-chat:dev (ready)                            - Continuous  │  APP        NX PROJECT     URL                               PORT  STATE                                                         │
+ │⠸    ws-sync:dev (ready)                            - Continuous  │  hub        hub            http://hub.localhost:1356         4487  ● up                                                          │
+ │⠸    ws-table:dev (ready)                           - Continuous  │  chat       web-chat       http://chat.localhost:1356        4158  ● up                                                          │
+ │⠸    web-doc:dev (ready)                            - Continuous  │  doc        web-doc        http://doc.localhost:1356         4267  ● up                                                          │
+ │⠸    web-workspace:dev (ready)                      - Continuous  │  table      web-table      http://table.localhost:1356       -     ○ down                                                        │
+ │⠸    web-chat:dev (ready)                           - Continuous  │  workspace  web-workspace  http://workspace.localhost:1356   4627  ● up                                                          │
+ │⠸    dashboard:dev [1]                              - Continuous  │                                                                                                                                  │
+ │·    Waiting for task...                                          │  chat-api   ws-chat        http://chat-api.localhost:1356    4229  ● up                                                          │
+ └                                                                  │  sync       ws-sync        http://sync.localhost:1356        4961  ● up                                                          │
+  ✖    web-table:dev                                  -      10.7s  │  table-api  ws-table       http://table-api.localhost:1356   4109  ● up                                                          │
+                                                                    │                                                                                                                                  │
+                                                                    │  Open the gallery: http://hub.localhost:1356                                                                                     │
+                                                                    │  █                                                                                                                               │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    │                                                                                                                                  │
+                                                                    └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                    ┌  ●  hub:dev  (ready)  ─────────────────────────────────────────────────────────────────────────────────────────────────────────  ↑
+                                                                    │                                                                                                                                  ║
+                                                                    │  portless                                                                                                                        ║
+                                                                    │                                                                                                                                  ║
+                                                                    │  -- Proxy is running                                                                                                             ║
+                                                                    │  -- hub.localhost (auto-resolves to 127.0.0.1)                                                                                   ║
+                                                                    │  -- Using port 4487                                                                                                              ║
+                                                                    │                                                                                                                                  █
+                                                                    │    -> http://hub.localhost:1356                                                                                                  █
+                                                                    │                                                                                                                                  █
+                                                                    │  Running: PORT=4487 HOST=127.0.0.1 PORTLESS_URL=http://hub.localhost:1356 next dev                                               █
+                                                                    │                                                                                                                                  █
+                                                                    │  ▲ Next.js 16.4.3 (Turbopack)                                                                                                    █
+                                                                    │  - Local:         http://localhost:4487                                                                                          █
+                                                                    │  - Network:       http://192.168.0.25:4487                                                                                       █
+                                                                    │  ✓ Ready in 4.2s                                                                                                                 █
+                                                                    │                                                                                                                                  █
+                                                                    │  ✔ hub ready at http://hub.localhost:1356  (port 4487, 6.1s)                                                                     █
+                                                                    │                                                                                                                                  █
+                                                                    │  ✓ Running next.config.ts took 366ms                                                                                             █
+                                                                    │                                                                                                                                  █
+                                                                    │  █                                                                                                                               █
+                                                                    │                                                                                                                                  █
+                                                                    └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  ↓
+                                                                                                                    pin output: 1 or 2  show output: <enter>  filter: /  navigate: ↑ ↓  quit: q  help: ?

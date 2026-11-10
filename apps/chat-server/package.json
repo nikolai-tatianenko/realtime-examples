@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "node ../../scripts/portless-dev.mjs chat-api tsx watch src/main.ts",
+    "dev:ports": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "typecheck": "tsc -p .",
     "test": "vitest run"
@@ -18,5 +19,8 @@
     "socket.io-client": "^4.8.4",
     "tsx": "^4.23.15",
     "vitest": "^5.0.5"
+  },
+  "nx": {
+    "name": "ws-chat"
   }
 }

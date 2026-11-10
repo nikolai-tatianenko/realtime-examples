@@ -1,14 +1,16 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "../projects";
+import type { LinkedProject } from "../projects";
 import { useServiceStatus } from "./useServiceStatus";
 
-const project = (id: string, url?: string): Project => ({
+const project = (id: string, url?: string): LinkedProject => ({
   id,
   title: id,
   summary: "",
   proves: "",
-  stack: "",
+  pattern: "crdt",
+  tech: [],
+  source: [],
   status: url ? "ready" : "planned",
   url,
 });

@@ -1,0 +1,8 @@
+@realtime/chat-server:   -> http://chat-api.localhost:1356
+@realtime/chat-web:   -> http://chat.localhost:1356
+@realtime/doc-server:   -> http://sync.localhost:1356
+@realtime/doc-web:   -> http://doc.localhost:1356
+@realtime/hub:   -> http://hub.localhost:1356
+@realtime/table-server:   -> http://table-api.localhost:1356
+@realtime/table-web:   -> http://table.localhost:1356
+@realtime/workspace-web:   -> http://workspace.localhost:1356

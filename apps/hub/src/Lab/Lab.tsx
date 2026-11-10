@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { LAB_DEMOS, newRoom, windowUrl } from "../lab";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { labDemos, newRoom, windowUrl } from "../lab";
+import { useOrigin } from "../useOrigin";
 import { LabView } from "./LabView";
 
 const MIN_WINDOWS = 1;
@@ -9,19 +10,21 @@ const MAX_WINDOWS = 4;
 
 /** Owns which demo is open, how many windows it has and which room they share. Presentation is in {@link LabView}. */
 export default function Lab() {
-  const [selectedId, setSelectedId] = useState(LAB_DEMOS[0]!.id);
+  const origin = useOrigin();
+  const demos = useMemo(() => labDemos(origin), [origin]);
+  const [selectedId, setSelectedId] = useState(demos[0]!.id);
   const [windows, setWindows] = useState(2);
   // Invented after mount: a random name during render would differ between the server HTML and the client.
   const [room, setRoom] = useState("");
   useEffect(() => setRoom(newRoom()), []);
   const [generation, setGeneration] = useState(0);
 
-  const demo = LAB_DEMOS.find((d) => d.id === selectedId) ?? LAB_DEMOS[0]!;
+  const demo = demos.find((d) => d.id === selectedId) ?? demos[0]!;
   const reload = useCallback(() => setGeneration((g) => g + 1), []);
 
   return (
     <LabView
-      demos={LAB_DEMOS}
+      demos={demos}
       selectedId={demo.id}
       windows={windows}
       minWindows={MIN_WINDOWS}

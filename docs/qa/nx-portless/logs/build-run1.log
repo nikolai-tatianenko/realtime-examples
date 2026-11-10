@@ -1,0 +1,31 @@
+
+> realtime-examples@2.0.0 build <repo>
+> nx run-many -t build
+
+
+ NX   Running target build for 5 projects:
+
+- @realtime/workspace-web
+- @realtime/table-web
+- @realtime/chat-web
+- @realtime/doc-web
+- @realtime/hub
+
+
+✔  nx run @realtime/chat-web:build
+✔  nx run @realtime/doc-web:build
+✔  nx run @realtime/table-web:build
+✔  nx run @realtime/workspace-web:build
+✔  nx run @realtime/hub:build
+
+
+
+ NX   Successfully ran target build for 5 projects
+
+
+Output of 5 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      30.0s
+  Cache:             0/5 hit (0%)
+  Critical path:     25.4s (1 task)
+  Recoverable time:  4.5s (15% of the run)
