@@ -27,7 +27,7 @@ export function Notices({ notices, onDismiss, onRestore }: NoticesProps) {
       {notices.map((n) => (
         <div key={n.id} className="notice" data-test-id={`notice-${n.id}`}>
           <span aria-hidden="true">{n.message}</span>
-          {n.kind === "deleted" && n.copy && (
+          {n.kind === "deleted" && !!n.copies?.length && (
             <button
               type="button"
               className="tool"

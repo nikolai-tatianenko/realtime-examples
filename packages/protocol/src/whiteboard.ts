@@ -1,8 +1,15 @@
 import { z } from "zod";
 import { roomSchema } from "./room";
 
-export const SHAPE_TYPES = ["pen", "rect", "ellipse", "arrow", "note"] as const;
+export const SHAPE_TYPES = ["pen", "rect", "ellipse", "arrow", "note", "line", "diamond", "text"] as const;
 export type ShapeType = (typeof SHAPE_TYPES)[number];
+
+/** Shapes drawn with a stroke whose width can be chosen. A note and free text have none. */
+export const STROKED_TYPES: readonly ShapeType[] = ["pen", "rect", "ellipse", "arrow", "line", "diamond"];
+/** Closed shapes that can be filled. */
+export const FILLABLE_TYPES: readonly ShapeType[] = ["rect", "ellipse", "diamond"];
+/** Shapes whose `text` is a `Y.Text`: a note and free text. */
+export const TEXT_TYPES: readonly ShapeType[] = ["note", "text"];
 
 /** The active whiteboard tool: a shape to draw, or plain selection. */
 export type Tool = ShapeType | "select";
@@ -12,11 +19,30 @@ export const BOARD_LIMITS = {
   maxPoints: 2000,
   maxCoord: 100_000,
   maxShapes: 5000,
+  /** Characters in a note or a free text shape. */
   maxNoteChars: 2000,
+  /** The only stroke widths a shape may carry; a shape without one draws at the last (the width before styles). */
+  strokeWidths: [1, 2, 4],
   maxDocBytes: 8 * 1024 * 1024,
+  /**
+   * The largest WebSocket frame the doc-server accepts (its `maxPayload`); a bigger one closes the connection with 1009.
+   * One local transaction is sent as one frame, so a paste or an import must produce an update below it.
+   */
+  maxFrameBytes: 1024 * 1024,
+  /** Most shapes one selection (and so one group drag lock) may hold; awareness rejects a longer list. */
+  maxSelection: 50,
 } as const;
 
-/** One object on the board. `points` is flat `[x1, y1, x2, y2, ...]` (pen only); `text` is note only. */
+export type StrokeWidth = (typeof BOARD_LIMITS.strokeWidths)[number];
+/** How a closed shape is filled: not at all, or solid in its own colour at 20 % opacity. */
+export const FILLS = ["none", "solid"] as const;
+export type Fill = (typeof FILLS)[number];
+
+/**
+ * One object on the board. `points` is flat `[x1, y1, x2, y2, ...]` (pen only); `text` is note and free text only;
+ * `strokeWidth` is on stroked types only and `fill` on closed ones only. Both are optional: a shape drawn before they
+ * existed has neither and draws as it always did.
+ */
 export interface Shape {
   id: string;
   type: ShapeType;
@@ -28,6 +54,8 @@ export interface Shape {
   z: number;
   points?: number[];
   text?: string;
+  strokeWidth?: StrokeWidth;
+  fill?: Fill;
 }
 
 const clamp = (n: number) => Math.max(-BOARD_LIMITS.maxCoord, Math.min(BOARD_LIMITS.maxCoord, n));
@@ -56,19 +84,25 @@ const shapeSchema = z.object({
     .string()
     .transform((t) => t.slice(0, BOARD_LIMITS.maxNoteChars))
     .optional(),
+  // A style value off the list is dropped, not fatal: the shape still draws, with the default style.
+  strokeWidth: z.literal(BOARD_LIMITS.strokeWidths).optional().catch(undefined),
+  fill: z.enum(FILLS).optional().catch(undefined),
 });
 
 /**
  * Validates an untrusted shape read from the shared document; returns a safe copy or `null`.
- * `points` is kept only on a `pen` and `text` only on a `note`; anywhere else they are dropped.
+ * `points` is kept only on a `pen`, `text` only on a note or free text, `strokeWidth` only on stroked types and `fill`
+ * only on closed ones; anywhere else they are dropped. A stroke width or fill off the allowed list is dropped too.
  */
 export function parseShape(id: string, raw: unknown): Shape | null {
   const parsed = shapeSchema.safeParse(raw);
   if (!parsed.success) return null;
-  const { points, text, ...rest } = parsed.data;
+  const { points, text, strokeWidth, fill, ...rest } = parsed.data;
   const shape: Shape = { id, ...rest };
   if (rest.type === "pen" && points) shape.points = points;
-  if (rest.type === "note" && text !== undefined) shape.text = text;
+  if (TEXT_TYPES.includes(rest.type) && text !== undefined) shape.text = text;
+  if (STROKED_TYPES.includes(rest.type) && strokeWidth !== undefined) shape.strokeWidth = strokeWidth;
+  if (FILLABLE_TYPES.includes(rest.type) && fill !== undefined) shape.fill = fill;
   return shape;
 }
 

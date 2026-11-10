@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cycleSelection, shortcutFor, type KeyInput } from "./shortcuts";
+import { cycleSelection, shortcutFor, toolShortcut, type KeyInput } from "./shortcuts";
 
 const key = (k: string, over: Partial<KeyInput> = {}): KeyInput => ({
   key: k,
@@ -12,7 +12,17 @@ const key = (k: string, over: Partial<KeyInput> = {}): KeyInput => ({
 
 describe("shortcutFor", () => {
   it("maps the tool keys, in either case", () => {
-    const tools = { v: "select", r: "rect", o: "ellipse", a: "arrow", p: "pen", n: "note" } as const;
+    const tools = {
+      v: "select",
+      r: "rect",
+      o: "ellipse",
+      d: "diamond",
+      a: "arrow",
+      l: "line",
+      p: "pen",
+      t: "text",
+      n: "note",
+    } as const;
     for (const [k, tool] of Object.entries(tools)) {
       expect(shortcutFor(key(k))).toEqual({ type: "tool", tool });
       expect(shortcutFor(key(k.toUpperCase()))).toEqual({ type: "tool", tool });
@@ -20,7 +30,13 @@ describe("shortcutFor", () => {
   });
 
   it("has no dead keys for tools that do not exist yet", () => {
-    for (const k of ["l", "d", "t", "x", "1"]) expect(shortcutFor(key(k))).toBeNull();
+    for (const k of ["x", "1", "e", "h"]) expect(shortcutFor(key(k))).toBeNull();
+  });
+
+  it("keeps Cmd/Ctrl+D as duplicate while plain D is the diamond tool", () => {
+    expect(shortcutFor(key("d"))).toEqual({ type: "tool", tool: "diamond" });
+    expect(shortcutFor(key("d", { metaKey: true }))).toEqual({ type: "duplicate" });
+    expect(shortcutFor(key("D", { shiftKey: true }))).toBeNull();
   });
 
   it("does not take a tool key together with a modifier or Shift", () => {
@@ -45,6 +61,13 @@ describe("shortcutFor", () => {
     expect(shortcutFor(key("c", { metaKey: true }))).toEqual({ type: "copy" });
     expect(shortcutFor(key("v", { ctrlKey: true }))).toEqual({ type: "paste" });
     expect(shortcutFor(key("c", { metaKey: true, altKey: true }))).toBeNull();
+  });
+
+  it("maps select all to Cmd or Ctrl+A, and plain A stays the arrow tool", () => {
+    expect(shortcutFor(key("a", { metaKey: true }))).toEqual({ type: "selectAll" });
+    expect(shortcutFor(key("A", { ctrlKey: true }))).toEqual({ type: "selectAll" });
+    expect(shortcutFor(key("a"))).toEqual({ type: "tool", tool: "arrow" });
+    expect(shortcutFor(key("a", { metaKey: true, altKey: true }))).toBeNull();
   });
 
   it("maps Delete, Backspace and Escape", () => {
@@ -92,5 +115,17 @@ describe("cycleSelection", () => {
   });
   it("treats a selection that no longer exists as nothing selected", () => {
     expect(cycleSelection(ids, "gone", 1)).toEqual({ id: "a", handled: true });
+  });
+});
+
+describe("toolShortcut", () => {
+  it("names the key that picks each tool, the same key the shortcut map reads", () => {
+    const tools = ["select", "pen", "rect", "ellipse", "diamond", "arrow", "line", "text", "note"] as const;
+    for (const tool of tools) {
+      const letter = toolShortcut(tool);
+      expect(letter).toMatch(/^[A-Z]$/);
+      expect(shortcutFor(key(letter.toLowerCase()))).toEqual({ type: "tool", tool });
+    }
+    expect(toolShortcut("rect")).toBe("R");
   });
 });

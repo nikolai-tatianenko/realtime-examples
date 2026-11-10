@@ -3,6 +3,8 @@ import type { DocPeer } from "@realtime/protocol";
 import type { Board } from "@realtime/whiteboard";
 import { useRef } from "react";
 import { BoardView } from "./BoardView";
+import { FileControls } from "./Toolbar";
+import { useFileTransfer } from "./useFileTransfer";
 import { Notices } from "./Notices";
 import { useBoard } from "./useBoard";
 import { useCamera } from "./useCamera";
@@ -22,6 +24,7 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
   const surface = useRef<SVGSVGElement>(null);
   const { camera, size, actions } = useCamera(session.provider.roomname ?? "", surface);
   const b = useBoard(board, session.provider.awareness, me, camera.zoom);
+  const files = useFileTransfer(b.shapes, b.importShapes);
   return (
     <div className="board-area" data-test-id="board-area">
       <BoardView
@@ -33,7 +36,9 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         pointers={b.pointers}
         peerSelections={b.peerSelections}
         editingNoteId={b.editingNoteId}
-        selectedId={b.selectedId}
+        selectedIds={b.selectedIds}
+        marquee={b.marquee}
+        refusedBy={b.refusedBy}
         locks={b.locks}
         actions={b.actions}
         history={b.history}
@@ -45,6 +50,14 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         onToolChange={b.setTool}
         onNoteText={b.setNoteText}
         onNoteBlur={b.stopEditing}
+        fileControls={
+          <FileControls
+            hasShapes={b.shapes.length > 0}
+            onExport={(kind) => void files.exportAs(kind)}
+            onImport={(file) => void files.importFile(file)}
+            status={files.status}
+          />
+        }
       />
       <Notices notices={b.notices} onDismiss={b.dismissNotice} onRestore={b.restoreNotice} />
     </div>

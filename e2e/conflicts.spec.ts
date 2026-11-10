@@ -34,6 +34,7 @@ test("moving and recolouring one shape at once keeps both changes", async ({ bro
 
   // Bob's connection is held while both edit, so neither edit can see the other: they are truly concurrent.
   await disconnect(bob.page);
+  await bob.page.getByTestId("color-menu").click(); // the colours open from the Color button
   await bob.page.getByTestId("color-e14545").click();
   await pickTool(alice.page, "select");
   await drag(alice.page, { x: 300, y: 260 }, { x: 700, y: 560 });
@@ -244,13 +245,25 @@ test("a hostile shape written by one client leaves the other usable", async ({ b
       put("huge", { type: "pen", x: 0, y: 0, w: 1600, h: 1000, color: "#ff0000", z: 2, points });
       put("far", { type: "rect", x: 1e12, y: -1e12, w: 1e12, h: 1e12, color: "#00ff00", z: 3 });
       put("essay", { type: "note", x: 0, y: 0, w: 100, h: 100, color: "#0000ff", z: 4, text: "x".repeat(100_000) });
+      put("bad-line", { type: "line", x: 0, y: 0, w: NaN, h: 10, color: "#000000", z: 5 });
+      put("loud", { type: "text", x: 0, y: 300, w: 1, h: 1, color: "#000000", z: 6, text: "y".repeat(100_000) });
+      put("styled", {
+        ...{ type: "diamond", x: 300, y: 300, w: 100, h: 100, color: "#000000", z: 7 },
+        ...{ strokeWidth: 1e9, fill: "url(javascript:alert(1))" },
+      });
     });
   });
 
   // Bob drops what cannot be made safe and clamps or truncates the rest.
   await expect(bob.page.getByTestId("shape-huge")).toBeVisible();
-  await expect(bob.page.getByTestId("board-count")).toHaveText("4 shapes"); // honest, huge, far, essay
-  for (const bad of ["nan", "inf", "script"]) await expect(bob.page.getByTestId(`shape-${bad}`)).toHaveCount(0);
+  await expect(bob.page.getByTestId("board-count")).toHaveText("6 shapes"); // honest, huge, far, essay, loud, styled
+  for (const bad of ["nan", "inf", "script", "bad-line"]) {
+    await expect(bob.page.getByTestId(`shape-${bad}`)).toHaveCount(0);
+  }
+  // A style off the list is dropped and the shape draws with the defaults.
+  await expect(bob.page.getByTestId("shape-styled")).toHaveAttribute("stroke-width", "4");
+  await expect(bob.page.getByTestId("shape-styled")).toHaveAttribute("fill", "none");
+  expect(((await bob.page.getByTestId("shape-loud").textContent()) ?? "").length).toBeLessThanOrEqual(2000);
   const drawnPoints = await bob.page
     .getByTestId("shape-huge")
     .evaluate((el) => (el.getAttribute("points") ?? "").split(" ").length);

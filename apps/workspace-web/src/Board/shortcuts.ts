@@ -19,13 +19,32 @@ export type ShortcutAction =
   | { type: "duplicate" }
   | { type: "copy" }
   | { type: "paste" }
+  /** Select every shape (up to the selection cap). */
+  | { type: "selectAll" }
   /** A nudge in world units: 1, or 10 with Shift. */
   | { type: "nudge"; dx: number; dy: number }
   /** Select the next (`1`) or previous (`-1`) shape in z order. */
   | { type: "cycle"; step: 1 | -1 };
 
-/** Tool keys. Line, diamond and text arrive with those tools; a key is added with its tool, never before. */
-const TOOL_KEYS: Record<string, Tool> = { v: "select", r: "rect", o: "ellipse", a: "arrow", p: "pen", n: "note" };
+/** Tool keys. A key is added with its tool, never before. */
+const TOOL_KEYS: Record<string, Tool> = {
+  v: "select",
+  r: "rect",
+  o: "ellipse",
+  d: "diamond",
+  a: "arrow",
+  l: "line",
+  p: "pen",
+  t: "text",
+  n: "note",
+};
+
+/** The key that picks `tool`, as shown in its tooltip (an upper-case letter). */
+export function toolShortcut(tool: Tool): string {
+  return Object.keys(TOOL_KEYS)
+    .find((key) => TOOL_KEYS[key] === tool)!
+    .toUpperCase();
+}
 
 const ARROWS: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0],
@@ -47,6 +66,7 @@ export function shortcutFor(e: KeyInput): ShortcutAction | null {
     if (letter === "d") return { type: "duplicate" };
     if (letter === "c") return { type: "copy" };
     if (letter === "v") return { type: "paste" };
+    if (letter === "a") return { type: "selectAll" };
     return null;
   }
   if (mod || e.altKey) return null;

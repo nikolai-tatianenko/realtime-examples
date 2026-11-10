@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import type { DocPeer } from "@realtime/protocol";
+import { awarenessStateSchema, type DocPeer } from "@realtime/protocol";
 import { addShape, createBoard, deleteShape, type Board } from "@realtime/whiteboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
@@ -33,11 +33,11 @@ describe("useSelection", () => {
     const { result } = setup();
     act(() => result.current.select("abc"));
     expect(result.current.selectedId).toBe("abc");
-    expect(local().selected).toBe("abc");
+    expect(local().selection).toEqual({ ids: ["abc"] });
     expect(local().user).toEqual(me);
     act(() => result.current.select(null));
     expect(result.current.selectedId).toBeNull();
-    expect(local().selected).toBeNull();
+    expect(local().selection).toBeNull();
   });
 
   it("deselects when the selected shape is deleted", () => {
@@ -53,7 +53,7 @@ describe("useSelection", () => {
     let ok = false;
     act(() => void (ok = result.current.beginDrag("s1")));
     expect(ok).toBe(true);
-    expect(local().dragging).toEqual({ id: "s1", at: 1_000_000 });
+    expect(local().dragging).toEqual({ ids: ["s1"], at: 1_000_000 });
     act(() => result.current.endDrag());
     expect(local().dragging).toBeNull();
   });
@@ -72,7 +72,7 @@ describe("useSelection", () => {
 
   it("refuses to start a drag on a shape another user is dragging, and shows who", () => {
     const { result } = setup();
-    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { id: "s1", at: 1_000_000 } });
+    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { ids: ["s1"], at: 1_000_000 } });
     expect(result.current.lockedByOther("s1")).toEqual({ name: "Grace" });
     expect(result.current.locks).toEqual({ s1: { name: "Grace" } });
     let ok = true;
@@ -86,7 +86,7 @@ describe("useSelection", () => {
 
   it("stops blocking once the lock is older than 5 s, without any awareness change", () => {
     const { result } = setup();
-    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { id: "s1", at: 1_000_000 } });
+    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { ids: ["s1"], at: 1_000_000 } });
     expect(result.current.locks).toHaveProperty("s1");
     act(() => void vi.advanceTimersByTime(6100));
     expect(result.current.lockedByOther("s1")).toBeNull();
@@ -98,7 +98,7 @@ describe("useSelection", () => {
 
   it("releases the lock when the holder disconnects (awareness entry removed)", () => {
     const { result } = setup();
-    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { id: "s1", at: 1_000_000 } });
+    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { ids: ["s1"], at: 1_000_000 } });
     awareness.getStates().delete(7);
     act(() => awareness.emit("change", [{ added: [], updated: [], removed: [7] }, "test"]));
     expect(result.current.locks).toEqual({});
@@ -107,9 +107,67 @@ describe("useSelection", () => {
 
   it("ignores an invalid dragging state from another client", () => {
     const { result } = setup();
-    remote(7, { dragging: { id: "s1", at: "now" } });
-    remote(8, { dragging: { id: "s1", at: 1_000_000 }, isAdmin: true });
+    remote(7, { dragging: { ids: ["s1"], at: "now" } });
+    remote(8, { dragging: { ids: ["s1"], at: 1_000_000 }, isAdmin: true });
     expect(result.current.lockedByOther("s1")).toBeNull();
+  });
+
+  it("holds a set: select many, toggle one in and out, publish every id", () => {
+    const { result } = setup();
+    act(() => result.current.select(["a", "b", "a"]));
+    expect(result.current.selectedIds).toEqual(["a", "b"]);
+    expect(result.current.selectedId).toBeNull(); // only a single selection has one id
+    expect(local().selection).toEqual({ ids: ["a", "b"] });
+    act(() => result.current.toggle("c"));
+    expect(result.current.selectedIds).toEqual(["a", "b", "c"]);
+    act(() => result.current.toggle("a"));
+    expect(result.current.selectedIds).toEqual(["b", "c"]);
+    act(() => result.current.toggle("b"));
+    expect(result.current.selectedId).toBe("c");
+    act(() => result.current.toggle("c"));
+    expect(result.current.selectedIds).toEqual([]);
+    expect(local().selection).toBeNull();
+  });
+
+  it("never publishes more than 50 ids, so its own awareness state is always one the server accepts", () => {
+    const { result } = setup();
+    const ids = Array.from({ length: 80 }, (_, i) => `s${i}`);
+    act(() => result.current.select(ids));
+    expect(result.current.selectedIds).toHaveLength(50);
+    expect(awarenessStateSchema.safeParse(local()).success).toBe(true);
+    act(() => void result.current.beginDrag(ids));
+    expect((local().dragging as { ids: string[] }).ids).toHaveLength(50);
+    expect(awarenessStateSchema.safeParse(local()).success).toBe(true);
+  });
+
+  it("drops only the deleted shapes from a set", () => {
+    const a = addShape(board, { type: "rect", x: 0, y: 0, w: 10, h: 10, color: "#112233" });
+    const b = addShape(board, { type: "rect", x: 20, y: 0, w: 10, h: 10, color: "#112233" });
+    const { result } = setup();
+    act(() => result.current.select([a, b]));
+    act(() => void deleteShape(board, a));
+    expect(result.current.selectedIds).toEqual([b]);
+    expect(local().selection).toEqual({ ids: [b] });
+  });
+
+  it("locks every shape of a group drag, and shows other people's group locks shape by shape", () => {
+    const { result } = setup();
+    act(() => void result.current.beginDrag(["s1", "s2"]));
+    expect(local().dragging).toEqual({ ids: ["s1", "s2"], at: 1_000_000 });
+    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { ids: ["t1", "t2"], at: 1_000_000 } });
+    expect(result.current.locks).toEqual({ t1: { name: "Grace" }, t2: { name: "Grace" } });
+  });
+
+  it("refuses the whole drag of a mixed selection when another user holds any member, and names the holder", () => {
+    const { result } = setup();
+    remote(7, { user: { name: "Grace", color: "#0044aa" }, dragging: { ids: ["held"], at: 1_000_000 } });
+    expect(result.current.lockedByOther(["free", "held"])).toEqual({ name: "Grace" });
+    let ok = true;
+    act(() => void (ok = result.current.beginDrag(["free", "held"])));
+    expect(ok).toBe(false);
+    expect(local().dragging).toBeUndefined(); // not even the free shape was locked
+    act(() => void (ok = result.current.beginDrag(["free", "other"])));
+    expect(ok).toBe(true);
   });
 
   it("clears dragging and stops the heartbeat on unmount", () => {

@@ -8,6 +8,8 @@ import {
   createBoard,
   deleteShape,
   observeShapes,
+  measurePaste,
+  pasteFits,
   pasteShapes,
   readShapes,
   restoreShape,
@@ -442,11 +444,151 @@ describe("copy and paste", () => {
     expect(pasteShapes(full, two, 1, 1)).toHaveLength(0);
   });
 
+  it("measurePaste measures the paste's update exactly without writing to the board", () => {
+    const board = createBoard(new Y.Doc());
+    addShape(board, rect);
+    addShape(board, note);
+    const shapes = readShapes(board);
+    const before = Y.encodeStateAsUpdate(board.doc);
+    const cost = measurePaste(board, shapes, 10, 10);
+    expect(Y.encodeStateAsUpdate(board.doc)).toEqual(before);
+    expect(cost.docBytes).toBe(before.length);
+    let real = 0;
+    board.doc.on("update", (u: Uint8Array) => (real += u.length));
+    pasteShapes(board, shapes, 10, 10);
+    expect(cost.updateBytes).toBe(real);
+  });
+
+  it("pasteFits refuses a paste the server would refuse: past the document cap or past one frame", () => {
+    const pen = (i: number): Shape => ({
+      ...rect,
+      id: `p${i}`,
+      type: "pen",
+      z: i,
+      points: Array.from({ length: BOARD_LIMITS.maxPoints }, (_, k) => k + 0.5),
+    });
+    const small = createBoard(new Y.Doc());
+    expect(pasteFits(small, [pen(0)], 0, 0)).toBe(true);
+    // About 10 KB a stroke: 150 strokes are one update well past the 1 MiB frame the server accepts.
+    const many = Array.from({ length: 150 }, (_, i) => pen(i));
+    expect(measurePaste(small, many, 0, 0).updateBytes).toBeGreaterThan(BOARD_LIMITS.maxFrameBytes);
+    expect(pasteFits(small, many, 0, 0)).toBe(false);
+
+    const nearlyFull = createBoard(new Y.Doc());
+    nearlyFull.doc.getText("filler").insert(0, "x".repeat(BOARD_LIMITS.maxDocBytes - 10_000));
+    expect(pasteFits(nearlyFull, [pen(0)], 0, 0)).toBe(false);
+    expect(pasteFits(nearlyFull, [{ ...rect, id: "r", z: 1 }], 0, 0)).toBe(true);
+  });
+
   it("copyShapes skips ids that are gone and returns shapes in z order", () => {
     const board = createBoard(new Y.Doc());
     const a = addShape(board, rect);
     const b = addShape(board, rect);
     expect(copyShapes(board, [b, "gone", a]).map((s) => s.id)).toEqual([a, b]);
+  });
+});
+
+describe("line, diamond and free text", () => {
+  const text: Omit<Shape, "id" | "z"> = { type: "text", x: 5, y: 6, w: 40, h: 30, color: "#112233", text: "Hi" };
+
+  it("stores a line's direction as signed width and height, and a diamond as its box", () => {
+    const board = createBoard(new Y.Doc());
+    const line = addShape(board, { type: "line", x: 100, y: 100, w: -60, h: 40, color: "#112233" });
+    const diamond = addShape(board, { ...rect, type: "diamond" });
+    expect(shapeOf(board, line)).toMatchObject({ type: "line", x: 100, y: 100, w: -60, h: 40 });
+    expect(shapeOf(board, diamond)).toMatchObject({ type: "diamond", x: 10, y: 20, w: 30, h: 40 });
+  });
+
+  it("keeps free text as a Y.Text, so two users typing in it merge like a note", () => {
+    const { a, b, id } = twoUsers(text);
+    expect(a.shapes.get(id)?.get("text")).toBeInstanceOf(Y.Text);
+
+    setNoteText(a, id, "Hi there");
+    setNoteText(b, id, "Oh Hi");
+    sync(a, b);
+
+    expect(shapeOf(a, id)?.text).toBe(shapeOf(b, id)?.text);
+    expect(shapeOf(a, id)?.text).toContain("there");
+    expect(shapeOf(a, id)?.text).toContain("Oh");
+  });
+
+  it("keeps a remote edit when free text is edited from stale text, the same as a note", () => {
+    const { a, b, id } = twoUsers({ ...text, text: "abc" });
+    setNoteText(b, id, "abcZ");
+    sync(a, b);
+
+    setNoteText(a, id, "Xabc", "abc"); // a's field still showed "abc"
+    sync(a, b);
+
+    expect(shapeOf(a, id)?.text).toBe("XabcZ");
+    expect(shapeOf(b, id)?.text).toBe("XabcZ");
+  });
+
+  it("restores free text under a new id with new live text", () => {
+    const board = createBoard(new Y.Doc());
+    const id = addShape(board, text);
+    const copy = deleteShape(board, id)!;
+    const back = restoreShape(board, copy);
+    expect(back).not.toBe(id);
+    expect(board.shapes.get(back)?.get("text")).toBeInstanceOf(Y.Text);
+    expect(shapeOf(board, back)).toMatchObject({ type: "text", text: "Hi" });
+  });
+});
+
+describe("stroke width and fill", () => {
+  it("writes neither for a shape drawn without them, so it reads like a legacy shape", () => {
+    const board = createBoard(new Y.Doc());
+    const id = addShape(board, rect);
+    expect(board.shapes.get(id)?.has("strokeWidth")).toBe(false);
+    expect(board.shapes.get(id)?.has("fill")).toBe(false);
+    expect(shapeOf(board, id)).not.toHaveProperty("strokeWidth");
+    expect(shapeOf(board, id)).not.toHaveProperty("fill");
+  });
+
+  it("stores them when given, and changes each as its own property", () => {
+    const board = createBoard(new Y.Doc());
+    const id = addShape(board, { ...rect, strokeWidth: 1, fill: "solid" });
+    expect(shapeOf(board, id)).toMatchObject({ strokeWidth: 1, fill: "solid" });
+    updateShape(board, id, { strokeWidth: 2 });
+    expect(shapeOf(board, id)).toMatchObject({ strokeWidth: 2, fill: "solid", color: rect.color });
+  });
+
+  it("merges a stroke width change, a fill change, a recolour and a move made at once", () => {
+    const { a, b, id } = twoUsers();
+
+    updateShape(a, id, { strokeWidth: 1, x: 300 });
+    updateShape(b, id, { fill: "solid", color: "#abcdef" });
+    sync(a, b);
+
+    for (const board of [a, b]) {
+      expect(shapeOf(board, id)).toMatchObject({ x: 300, strokeWidth: 1, fill: "solid", color: "#abcdef" });
+    }
+  });
+
+  it("undo of my stroke width change keeps their later fill", () => {
+    const { a, b, id } = twoUsers();
+    updateShape(a, id, { strokeWidth: 1 });
+    sync(a, b);
+    updateShape(b, id, { fill: "solid" });
+    sync(a, b);
+
+    a.undo.undo();
+    sync(a, b);
+
+    for (const board of [a, b]) {
+      expect(shapeOf(board, id)).not.toHaveProperty("strokeWidth");
+      expect(shapeOf(board, id)).toMatchObject({ fill: "solid" });
+    }
+  });
+
+  it("copies stroke width, fill and free text into pasted shapes", () => {
+    const board = createBoard(new Y.Doc());
+    const box = addShape(board, { ...rect, type: "diamond", strokeWidth: 2, fill: "solid" });
+    const words = addShape(board, { type: "text", x: 0, y: 0, w: 40, h: 30, color: "#112233", text: "Copy me" });
+    const [boxCopy, wordsCopy] = pasteShapes(board, copyShapes(board, [box, words]), 10, 10);
+    expect(shapeOf(board, boxCopy!)).toMatchObject({ type: "diamond", strokeWidth: 2, fill: "solid" });
+    expect(board.shapes.get(wordsCopy!)?.get("text")).toBeInstanceOf(Y.Text);
+    expect(shapeOf(board, wordsCopy!)).toMatchObject({ type: "text", text: "Copy me" });
   });
 });
 
@@ -465,6 +607,13 @@ describe("hostile content", () => {
     write("ten-mb-note", { type: "note", text: new Y.Text("x".repeat(10 * 1024 * 1024)) });
     write("string-note", { type: "note", text: "plain" });
     write("rect-with-points", { points: Array.from({ length: 4000 }, () => 1), text: "not a note" });
+    write("nan-line", { type: "line", w: Number.NaN });
+    write("huge-line", { type: "line", x: -1e12, w: 1e12 });
+    write("diamond-with-points", { type: "diamond", points: [1, 2, 3, 4], text: "x" });
+    write("ten-mb-text", { type: "text", text: new Y.Text("y".repeat(10 * 1024 * 1024)) });
+    write("text-without-colour", { type: "text", color: "javascript:alert(1)", text: "hi" });
+    write("bad-styles", { strokeWidth: 1e9, fill: "url(javascript:alert(1))" });
+    write("line-with-fill", { type: "line", fill: "solid", strokeWidth: -1 });
     raw.set("not-a-map", 42);
 
     const started = performance.now();
@@ -472,7 +621,19 @@ describe("hostile content", () => {
     const elapsed = performance.now() - started;
 
     expect(shapes.map((s) => s.id).sort()).toEqual(
-      ["huge", "million-points", "ok", "rect-with-points", "string-note", "ten-mb-note"].sort(),
+      [
+        "huge",
+        "million-points",
+        "ok",
+        "rect-with-points",
+        "string-note",
+        "ten-mb-note",
+        "huge-line",
+        "diamond-with-points",
+        "ten-mb-text",
+        "bad-styles",
+        "line-with-fill",
+      ].sort(),
     );
     const byId = new Map(shapes.map((s) => [s.id, s]));
     expect(byId.get("huge")).toMatchObject({ x: BOARD_LIMITS.maxCoord, h: -BOARD_LIMITS.maxCoord });
@@ -481,6 +642,14 @@ describe("hostile content", () => {
     expect(byId.get("string-note")?.text).toBe("plain");
     expect(byId.get("rect-with-points")).not.toHaveProperty("points");
     expect(byId.get("rect-with-points")).not.toHaveProperty("text");
+    expect(byId.get("huge-line")).toMatchObject({ x: -BOARD_LIMITS.maxCoord, w: BOARD_LIMITS.maxCoord });
+    expect(byId.get("diamond-with-points")).not.toHaveProperty("points");
+    expect(byId.get("diamond-with-points")).not.toHaveProperty("text");
+    expect(byId.get("ten-mb-text")?.text).toHaveLength(BOARD_LIMITS.maxNoteChars);
+    expect(byId.get("bad-styles")).not.toHaveProperty("strokeWidth");
+    expect(byId.get("bad-styles")).not.toHaveProperty("fill");
+    expect(byId.get("line-with-fill")).not.toHaveProperty("fill");
+    expect(byId.get("line-with-fill")).not.toHaveProperty("strokeWidth");
     expect(elapsed).toBeLessThan(200);
   });
 });

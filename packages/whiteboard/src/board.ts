@@ -1,4 +1,4 @@
-import { BOARD_LIMITS, parseShape, type Shape } from "@realtime/protocol";
+import { BOARD_LIMITS, parseShape, TEXT_TYPES, type Shape } from "@realtime/protocol";
 import * as Y from "yjs";
 
 /**
@@ -7,7 +7,7 @@ import * as Y from "yjs";
  * - `shapes` is a `Y.Map` of shape id to a `Y.Map` of properties, so concurrent edits of different properties of one
  *   shape both apply, and concurrent edits of the same property converge on one value on every replica.
  * - Order comes from each shape's `z` with the id as tie-break; there is no shared ordered array to duplicate entries.
- * - A note's `text` is a `Y.Text`, so two people typing in one note merge character by character.
+ * - The `text` of a note or a free text shape is a `Y.Text`, so two people typing in it merge character by character.
  * - A pen stroke's `points` is written once as a plain array and never edited, so two people drawing never conflict.
  * - Deleting a shape removes its entry; edits that race with the delete land in the removed map and vanish
  *   (delete wins), and `restoreShape` brings the shape back under a new id.
@@ -31,8 +31,11 @@ export interface ShapeChanges {
   local: boolean;
 }
 
-/** The properties a shape may be edited in place. Pen `points` are not here: strokes are immutable once drawn. */
-export type ShapePatch = Partial<Pick<Shape, "x" | "y" | "w" | "h" | "color">>;
+/**
+ * The properties a shape may be edited in place, each written as its own key so concurrent edits of different ones
+ * merge. Pen `points` are not here: strokes are immutable once drawn.
+ */
+export type ShapePatch = Partial<Pick<Shape, "x" | "y" | "w" | "h" | "color" | "strokeWidth" | "fill">>;
 
 /** Creates the board over the workspace document's `shapes` map. */
 export function createBoard(doc: Y.Doc): Board {
@@ -68,7 +71,8 @@ function liveShape(board: Board, id: string): Y.Map<unknown> | undefined {
  *
  * Pen geometry: `points` is flat `[x1, y1, x2, y2, ...]` RELATIVE to the shape's `x`,`y`, so moving a stroke is a
  * change of `x`,`y` alone and the points are never rewritten. Split long strokes with `splitStroke` first.
- * `points` is kept only for `pen` and `text` only for `note`.
+ * `points` is kept only for `pen` and `text` only for a note or free text. `strokeWidth` and `fill` are written only
+ * when given, so a shape drawn without them reads exactly like one drawn before they existed.
  */
 export function addShape(board: Board, shape: Omit<Shape, "id" | "z">): string {
   // 128 random bits as hex; unlike `crypto.randomUUID`, `getRandomValues` also works outside secure contexts (plain http)
@@ -78,13 +82,16 @@ export function addShape(board: Board, shape: Omit<Shape, "id" | "z">): string {
     const { type, x, y, w, h, color } = shape;
     for (const [key, value] of Object.entries({ type, x, y, w, h, color, z: maxZ(board) + 1 })) props.set(key, value);
     if (type === "pen") props.set("points", shape.points ?? []);
-    if (type === "note") props.set("text", new Y.Text((shape.text ?? "").slice(0, BOARD_LIMITS.maxNoteChars)));
+    if (TEXT_TYPES.includes(type))
+      props.set("text", new Y.Text((shape.text ?? "").slice(0, BOARD_LIMITS.maxNoteChars)));
+    if (shape.strokeWidth !== undefined) props.set("strokeWidth", shape.strokeWidth);
+    if (shape.fill !== undefined) props.set("fill", shape.fill);
     board.shapes.set(id, props);
   }, board.origin);
   return id;
 }
 
-/** Moves, resizes or recolours a shape, property by property. Returns false when the shape is gone. */
+/** Moves, resizes, recolours or restyles a shape, property by property. Returns false when the shape is gone. */
 export function updateShape(board: Board, id: string, patch: ShapePatch): boolean {
   const shape = liveShape(board, id);
   if (!shape) return false;
@@ -112,7 +119,7 @@ function textChange(from: string, to: string) {
 }
 
 /**
- * Sets a note's text by editing only the part that changed (common prefix and suffix are kept), so a concurrent edit
+ * Sets the text of a note or free text by editing only the part that changed (common prefix and suffix are kept), so a concurrent edit
  * by someone else elsewhere in the note merges instead of being overwritten. Returns false when the note is gone.
  *
  * @param base The text the editor showed when the user made this edit. A text field sends its whole new value, and a
@@ -155,7 +162,7 @@ export function setNoteText(board: Board, id: string, text: string, base?: strin
 function readShape(id: string, shape: unknown): Shape | null {
   if (!(shape instanceof Y.Map)) return null;
   const raw: Record<string, unknown> = {};
-  for (const key of ["type", "x", "y", "w", "h", "color", "z", "points", "text"]) {
+  for (const key of ["type", "x", "y", "w", "h", "color", "z", "points", "text", "strokeWidth", "fill"]) {
     const value = shape.get(key);
     if (value !== undefined) raw[key] = value instanceof Y.Text ? value.toString() : value;
   }
@@ -180,7 +187,7 @@ export function deleteShape(board: Board, id: string): Shape | null {
 
 /**
  * Re-creates a deleted shape from a local copy under a NEW id, on top (Yjs cannot revive a deleted entry, and a new id
- * cannot be confused with the old one). A note's text becomes a new live text object.
+ * cannot be confused with the old one). The text of a note or free text becomes a new live text object.
  */
 export function restoreShape(board: Board, copy: Shape): string {
   return addShape(board, copy); // addShape ignores the old id and z and assigns new ones
@@ -204,7 +211,7 @@ export function pasteShapes(board: Board, shapes: readonly Shape[], dx: number, 
   board.doc.transact(() => {
     for (const shape of shapes) {
       if (board.shapes.size >= BOARD_LIMITS.maxShapes) break;
-      const { type, w, h, color, text, points } = shape; // a new id and z are assigned by addShape
+      const { type, w, h, color, text, points, strokeWidth, fill } = shape; // a new id and z are assigned by addShape
       const x0 = Math.min(shape.x, shape.x + shape.w);
       const x1 = Math.max(shape.x, shape.x + shape.w);
       const y0 = Math.min(shape.y, shape.y + shape.h);
@@ -222,11 +229,50 @@ export function pasteShapes(board: Board, shapes: readonly Shape[], dx: number, 
           color,
           ...(text !== undefined && { text }),
           ...(points && { points: [...points] }),
+          ...(strokeWidth !== undefined && { strokeWidth }),
+          ...(fill !== undefined && { fill }),
         }),
       );
     }
   }, board.origin);
   return ids;
+}
+
+/**
+ * What `pasteShapes(board, shapes, dx, dy)` would cost, measured without touching the board: the encoded size of the
+ * document now, and the byte length of the one update the paste would send. The paste runs on a copy of the document
+ * under the same client id, so its items get the same clocks and its update is the same size as the real one.
+ */
+export function measurePaste(
+  board: Board,
+  shapes: readonly Shape[],
+  dx: number,
+  dy: number,
+): { docBytes: number; updateBytes: number } {
+  const state = Y.encodeStateAsUpdate(board.doc);
+  const copy = new Y.Doc({ gc: board.doc.gc });
+  copy.clientID = board.doc.clientID;
+  Y.applyUpdate(copy, state);
+  let updateBytes = 0;
+  copy.on("update", (update: Uint8Array) => (updateBytes += update.length));
+  pasteShapes(createBoard(copy), shapes, dx, dy);
+  copy.destroy();
+  return { docBytes: state.length, updateBytes };
+}
+
+/** Bytes a sync message adds around an update: two message types and the update's varint length. */
+const FRAME_OVERHEAD = 16;
+
+/**
+ * Whether the doc-server would accept the paste: its one update fits in a WebSocket frame (`maxFrameBytes`) and the
+ * document stays within `maxDocBytes`. A paste that does not fit would be applied locally, then refused by the server,
+ * which closes the connection and leaves this replica holding shapes no one else sees.
+ */
+export function pasteFits(board: Board, shapes: readonly Shape[], dx: number, dy: number): boolean {
+  const { docBytes, updateBytes } = measurePaste(board, shapes, dx, dy);
+  return (
+    updateBytes + FRAME_OVERHEAD <= BOARD_LIMITS.maxFrameBytes && docBytes + updateBytes <= BOARD_LIMITS.maxDocBytes
+  );
 }
 
 /** Puts a shape above every other one. Returns false when the shape is gone. */

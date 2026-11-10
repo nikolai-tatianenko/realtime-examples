@@ -6,7 +6,10 @@ const SELF = 1;
 const ANN = 2;
 const NOW = 1_000_000;
 
-const ann = (at: number): AwarenessState => ({ user: { name: "Ann", color: "#ff0000" }, dragging: { id: "s1", at } });
+const ann = (at: number): AwarenessState => ({
+  user: { name: "Ann", color: "#ff0000" },
+  dragging: { ids: ["s1"], at },
+});
 
 describe("lockedBy", () => {
   it("returns the client dragging the shape", () => {
@@ -39,7 +42,26 @@ describe("lockedBy", () => {
   });
 
   it("names a holder without a published identity", () => {
-    const states = new Map<number, AwarenessState>([[ANN, { dragging: { id: "s1", at: NOW } }]]);
+    const states = new Map<number, AwarenessState>([[ANN, { dragging: { ids: ["s1"], at: NOW } }]]);
     expect(lockedBy(states, "s1", SELF, NOW)).toEqual({ clientId: ANN, name: "Someone" });
+  });
+
+  it("covers every shape of a group drag", () => {
+    const states = new Map<number, AwarenessState>([
+      [ANN, { user: { name: "Ann", color: "#ff0000" }, dragging: { ids: ["s1", "s2", "s3"], at: NOW } }],
+    ]);
+    expect(lockedBy(states, "s2", SELF, NOW)).toEqual({ clientId: ANN, name: "Ann" });
+    expect(lockedBy(states, "s3", SELF, NOW)).toEqual({ clientId: ANN, name: "Ann" });
+    expect(lockedBy(states, "s4", SELF, NOW)).toBeNull();
+  });
+
+  it("refuses a mixed selection when any one member is held, and names that holder", () => {
+    const states = new Map<number, AwarenessState>([
+      [SELF, {}],
+      [ANN, { user: { name: "Ann", color: "#ff0000" }, dragging: { ids: ["held"], at: NOW } }],
+    ]);
+    expect(lockedBy(states, ["free-1", "held", "free-2"], SELF, NOW)).toEqual({ clientId: ANN, name: "Ann" });
+    expect(lockedBy(states, ["free-1", "free-2"], SELF, NOW)).toBeNull();
+    expect(lockedBy(states, [], SELF, NOW)).toBeNull();
   });
 });

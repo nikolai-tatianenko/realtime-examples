@@ -5,7 +5,7 @@ import { expect } from "./users";
 const BOARD = { width: 1600, height: 1000 };
 
 export type Point = { x: number; y: number };
-export type ToolName = "select" | "pen" | "rect" | "ellipse" | "arrow" | "note";
+export type ToolName = "select" | "pen" | "rect" | "ellipse" | "diamond" | "arrow" | "line" | "text" | "note";
 
 /** A shape as stored in the shared document (read raw, without the client's validation). */
 export interface RawShape {
@@ -19,6 +19,8 @@ export interface RawShape {
   z: number;
   points?: number[];
   text?: string;
+  strokeWidth?: number;
+  fill?: string;
 }
 
 /** Client pixels of a point in board coordinates. */
@@ -54,8 +56,13 @@ export async function clickAt(page: Page, p: Point) {
   await page.mouse.click(c.x, c.y);
 }
 
-/** Draws a rectangle, ellipse or arrow from `from` to `to` and returns the id of the new shape. */
-export async function drawShape(page: Page, tool: "rect" | "ellipse" | "arrow" | "pen", from: Point, to: Point) {
+/** Draws a rectangle, ellipse, diamond, arrow, line or pen stroke from `from` to `to`; returns the new shape's id. */
+export async function drawShape(
+  page: Page,
+  tool: "rect" | "ellipse" | "diamond" | "arrow" | "line" | "pen",
+  from: Point,
+  to: Point,
+) {
   const before = new Set((await readShapes(page)).map((s) => s.id));
   await pickTool(page, tool);
   await drag(page, from, to);

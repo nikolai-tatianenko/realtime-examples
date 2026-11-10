@@ -24,6 +24,8 @@ vi.mock("./geometry", async (importOriginal) => {
 });
 
 const noop = () => {};
+/** Resolves on the next animation frame, after the board's own frame callback. */
+const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 const base: BoardViewProps = {
   shapes: [],
   tool: "select",
@@ -41,12 +43,12 @@ const base: BoardViewProps = {
     onPointerCancel: noop,
     onAction: () => false,
   },
-  selectedId: null,
+  selectedIds: [],
   locks: {},
   camera: DEFAULT_CAMERA,
   size: INITIAL_VIEW,
   cameraActions: { panBy: noop, zoomAt: noop, zoomBy: noop, reset: noop },
-  actions: { setColor: noop, bringToFront: noop, deleteSelected: noop },
+  actions: { setColor: noop, setStrokeWidth: noop, setFill: noop, bringToFront: noop, deleteSelected: noop },
   history: { canUndo: true, canRedo: true, undo: noop, redo: noop },
   onToolChange: noop,
   onNoteText: noop,
@@ -79,6 +81,36 @@ describe("BoardView", () => {
     expect(screen.getByTestId("board-count")).toHaveTextContent("5 shapes");
   });
 
+  it("draws a line, a diamond and free text, with stroke width and fill, and legacy shapes as before", () => {
+    const shapes: Shape[] = [
+      s({ id: "l", type: "line", w: -80, h: 40, strokeWidth: 1 }),
+      s({ id: "d", type: "diamond", x: 0, y: 0, w: 100, h: 60, fill: "solid", strokeWidth: 2 }),
+      s({ id: "t", type: "text", text: "Plain words" }),
+      s({ id: "legacy" }),
+    ];
+    render(<BoardView {...base} shapes={shapes} />);
+    const line = screen.getByTestId("shape-l");
+    expect(line.tagName).toBe("line");
+    expect(line).toHaveAttribute("stroke-width", "1");
+    expect(line).toHaveAttribute("x2", "-70");
+    const diamond = screen.getByTestId("shape-d");
+    expect(diamond).toHaveAttribute("points", "50,0 100,30 50,60 0,30");
+    expect(diamond).toHaveAttribute("fill-opacity", "0.2");
+    expect(diamond).toHaveAttribute("fill", diamond.getAttribute("stroke"));
+    expect(screen.getByTestId("shape-t")).toHaveTextContent("Plain words");
+    const legacy = screen.getByTestId("shape-legacy");
+    expect(legacy).toHaveAttribute("stroke-width", "4");
+    expect(legacy).toHaveAttribute("fill", "none");
+    expect(legacy).not.toHaveAttribute("fill-opacity");
+  });
+
+  it("names the new tools on a remote pointer", () => {
+    render(
+      <BoardView {...base} pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: "diamond" }]} />,
+    );
+    expect(screen.getByTestId("pointer-2")).toHaveTextContent("Grace · Diamond");
+  });
+
   it("gives the surface a name and shows remote pointers with the person's name", () => {
     render(<BoardView {...base} pointers={[{ id: 2, name: "Grace", color: "#0044aa", x: 10, y: 20, tool: null }]} />);
     expect(screen.getByTestId("board-surface")).toHaveAccessibleName("Whiteboard");
@@ -96,8 +128,8 @@ describe("BoardView", () => {
         {...base}
         shapes={[s({ id: "r" })]}
         peerSelections={[
-          { clientId: 2, shapeId: "r", name: "Grace", color: "#dc2626" },
-          { clientId: 3, shapeId: "gone", name: "Ben", color: "#4277ee" },
+          { clientId: 2, shapeIds: ["r"], name: "Grace", color: "#dc2626" },
+          { clientId: 3, shapeIds: ["gone"], name: "Ben", color: "#4277ee" },
         ]}
       />,
     );
@@ -114,7 +146,7 @@ describe("BoardView", () => {
         {...base}
         shapes={[s({ id: "r" })]}
         locks={{ r: { name: "Grace" } }}
-        peerSelections={[{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }]}
+        peerSelections={[{ clientId: 2, shapeIds: ["r"], name: "Grace", color: "#4277ee" }]}
       />,
     );
     expect(screen.getByTestId("lock-outline")).toBeInTheDocument();
@@ -189,7 +221,10 @@ describe("Toolbar", () => {
       "tool-pen",
       "tool-rect",
       "tool-ellipse",
+      "tool-diamond",
       "tool-arrow",
+      "tool-line",
+      "tool-text",
       "tool-note",
     ]);
     expect(screen.getByRole("radio", { name: "Pen" })).toBeChecked();
@@ -282,7 +317,7 @@ describe("selection UI", () => {
   const pen = s({ id: "p", type: "pen", points: [0, 0, 10, 10] });
 
   it("shows eight resize handles for a rectangle and announces the selection", () => {
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} />);
     for (const id of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
       expect(screen.getByTestId(`handle-${id}`)).toHaveAttribute("data-handle", id);
     }
@@ -290,21 +325,21 @@ describe("selection UI", () => {
   });
 
   it("shows no handles for a pen stroke, only the outline", () => {
-    render(<BoardView {...base} shapes={[pen]} selectedId="p" />);
+    render(<BoardView {...base} shapes={[pen]} selectedIds={["p"]} />);
     expect(screen.getByTestId("selection")).toBeInTheDocument();
     expect(screen.queryByTestId("handle-nw")).toBeNull();
     expect(screen.getByTestId("selection-status")).toHaveTextContent("Selected pen stroke");
   });
 
   it("shows nothing selected with a drawing tool", () => {
-    render(<BoardView {...base} tool="rect" shapes={[rect]} selectedId="r" />);
+    render(<BoardView {...base} tool="rect" shapes={[rect]} selectedIds={["r"]} />);
     expect(screen.queryByTestId("selection")).toBeNull();
     expect(screen.queryByTestId("shape-toolbar")).toBeNull();
   });
 
   it("passes the handle under the pointer to the pointer-down handler", () => {
     const onPointerDown = vi.fn();
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onPointerDown }} />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} handlers={{ ...base.handlers, onPointerDown }} />);
     const fire = (el: Element) =>
       act(() => void el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0 })));
     fire(screen.getByTestId("handle-se"));
@@ -320,9 +355,11 @@ describe("selection UI", () => {
   });
 
   it("has a shape toolbar with color, bring to front and delete that calls the actions", async () => {
-    const actions = { setColor: vi.fn(), bringToFront: vi.fn(), deleteSelected: vi.fn() };
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" actions={actions} />);
+    const actions = { ...base.actions, setColor: vi.fn(), bringToFront: vi.fn(), deleteSelected: vi.fn() };
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} actions={actions} />);
     const bar = screen.getByRole("toolbar", { name: "Shape actions" });
+    // The colours open from the Color button, so the shape actions stay one short line over the board.
+    await userEvent.click(within(bar).getByRole("button", { name: "Color" }));
     expect(within(bar).getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "false");
     await userEvent.click(within(bar).getByRole("button", { name: "Blue" }));
     expect(actions.setColor).toHaveBeenCalledWith("#4277ee");
@@ -334,18 +371,72 @@ describe("selection UI", () => {
   });
 
   it("marks the current color as pressed", () => {
-    render(<BoardView {...base} shapes={[s({ id: "r", color: "#e14545" })]} selectedId="r" />);
+    render(<BoardView {...base} shapes={[s({ id: "r", color: "#e14545" })]} selectedIds={["r"]} />);
+    fireEvent.click(screen.getByTestId("color-menu"));
     expect(screen.getByRole("button", { name: "Red" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("draws a shape stored in an old palette colour in its readable replacement, and presses that swatch", () => {
-    render(<BoardView {...base} shapes={[s({ id: "r", color: "#dc2626" })]} selectedId="r" />);
+    render(<BoardView {...base} shapes={[s({ id: "r", color: "#dc2626" })]} selectedIds={["r"]} />);
     expect(screen.getByTestId("shape-r")).toHaveAttribute("stroke", "#e14545");
+    fireEvent.click(screen.getByTestId("color-menu"));
     expect(screen.getByRole("button", { name: "Red" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("shows stroke width and fill for a rectangle, with a legacy shape's defaults pressed, and sends the choice", async () => {
+    const setStrokeWidth = vi.fn();
+    const setFill = vi.fn();
+    render(
+      <BoardView
+        {...base}
+        shapes={[rect]}
+        selectedIds={["r"]}
+        actions={{ ...base.actions, setStrokeWidth, setFill }}
+      />,
+    );
+    const width = screen.getByRole("group", { name: "Stroke width" });
+    expect(within(width).getByRole("button", { name: "Bold" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(width).getByRole("button", { name: "Thin" })).toHaveAttribute("aria-pressed", "false");
+    const fill = screen.getByRole("group", { name: "Fill" });
+    expect(within(fill).getByRole("button", { name: "No fill" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByTestId("stroke-width-2"));
+    await userEvent.click(screen.getByTestId("fill-solid"));
+    expect(setStrokeWidth).toHaveBeenCalledWith(2);
+    expect(setFill).toHaveBeenCalledWith("solid");
+  });
+
+  it("shows only stroke width for a line, and neither for a note or free text", () => {
+    const line = s({ id: "l", type: "line", strokeWidth: 1 });
+    const { rerender } = render(<BoardView {...base} shapes={[line]} selectedIds={["l"]} />);
+    expect(screen.getByTestId("stroke-width-1")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("fill-picker")).toBeNull();
+    const note = s({ id: "n", type: "note", text: "" });
+    const text = s({ id: "t", type: "text", text: "Hi" });
+    rerender(<BoardView {...base} shapes={[note, text]} selectedIds={["n", "t"]} />);
+    expect(screen.getByTestId("shape-toolbar")).toBeInTheDocument();
+    expect(screen.queryByTestId("stroke-width-picker")).toBeNull();
+    expect(screen.queryByTestId("fill-picker")).toBeNull();
+  });
+
+  it("edits free text in place through the same field as a note, sending the text it showed", async () => {
+    const onNoteText = vi.fn();
+    const text = s({ id: "t", type: "text", text: "Hi" });
+    render(<BoardView {...base} shapes={[text]} editingNoteId="t" onNoteText={onNoteText} />);
+    const field = screen.getByTestId("note-text-t");
+    expect(field).toHaveAccessibleName("Text");
+    expect(field).toHaveClass("board-text-input");
+    await userEvent.type(field, "!");
+    expect(onNoteText).toHaveBeenLastCalledWith("t", "Hi!", "Hi");
+  });
+
+  it("has no resize handles for selected free text", () => {
+    render(<BoardView {...base} shapes={[s({ id: "t", type: "text", text: "Hi" })]} selectedIds={["t"]} />);
+    expect(screen.getByTestId("selection")).toBeInTheDocument();
+    expect(screen.queryByTestId("handle-se")).toBeNull();
+  });
+
   it("reaches the toolbar controls with Tab", async () => {
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} />);
     screen.getByRole("radio", { name: "Select" }).focus();
     await userEvent.tab();
     expect(screen.getByTestId("undo")).toHaveFocus();
@@ -356,16 +447,22 @@ describe("selection UI", () => {
       expect(screen.getByTestId(id)).toHaveFocus();
     }
     await userEvent.tab();
-    expect(screen.getByTestId("board-surface")).toHaveFocus(); // the shape actions sit below the board
+    expect(screen.getByTestId("board-surface")).toHaveFocus(); // the shape actions come after the board
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Color" })).toHaveFocus(); // the colours open from this button
+    await userEvent.keyboard("{Enter}");
     await userEvent.tab();
     expect(screen.getByRole("button", { name: "Slate" })).toHaveFocus();
-    for (let i = 0; i < 8; i++) await userEvent.tab();
+    for (let i = 0; i < 8; i++) await userEvent.tab(); // past the palette, which closes as focus leaves it
+    expect(screen.getByTestId("stroke-width-1")).toHaveFocus(); // stroke width and fill sit between colour and order
+    expect(screen.queryByRole("button", { name: "Slate" })).toBeNull();
+    for (let i = 0; i < 5; i++) await userEvent.tab();
     expect(screen.getByTestId("bring-to-front")).toHaveFocus();
   });
 
   it("sends board keys to the handler, with Shift", async () => {
     const onAction = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} handlers={{ ...base.handlers, onAction }} />);
     screen.getByTestId("board-surface").focus();
     await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}{Delete}{Escape}");
     expect(onAction.mock.calls).toEqual([
@@ -373,6 +470,23 @@ describe("selection UI", () => {
       [{ type: "delete" }],
       [{ type: "escape" }],
     ]);
+  });
+
+  it("floats the shape actions over the board only while something is selected, and the dock and zoom always", () => {
+    const shape = s({ id: "r" });
+    const { rerender } = render(<BoardView {...base} shapes={[shape]} />);
+    const stage = screen.getByTestId("board-stage");
+    expect(screen.queryByTestId("shape-toolbar")).toBeNull();
+    for (const id of ["board-dock", "zoom-toolbar", "board-surface"]) {
+      expect(screen.getByTestId(id).parentElement).toBe(stage);
+    }
+    rerender(<BoardView {...base} shapes={[shape]} selectedIds={["r"]} />);
+    expect(screen.getByTestId("shape-toolbar").parentElement).toBe(stage);
+    expect(screen.getByTestId("shape-toolbar")).toHaveClass("board-float", "board-shape-actions");
+    rerender(<BoardView {...base} shapes={[shape]} selectedIds={["r"]} tool="pen" />);
+    expect(screen.queryByTestId("shape-toolbar")).toBeNull(); // a drawing tool shows no selection
+    rerender(<BoardView {...base} shapes={[shape]} />);
+    expect(screen.queryByTestId("shape-toolbar")).toBeNull();
   });
 
   it("adds nothing above the board when a shape is selected, so a drag that starts by selecting does not jump", () => {
@@ -388,7 +502,7 @@ describe("selection UI", () => {
     const { rerender } = render(<BoardView {...base} shapes={[shape]} />);
     const unselected = above();
 
-    rerender(<BoardView {...base} shapes={[shape]} selectedId="r" />);
+    rerender(<BoardView {...base} shapes={[shape]} selectedIds={["r"]} />);
 
     expect(screen.getByTestId("shape-toolbar")).toBeInTheDocument();
     expect(above()).toEqual(unselected);
@@ -411,7 +525,7 @@ describe("selection UI", () => {
       <BoardView
         {...base}
         shapes={[note]}
-        selectedId="n"
+        selectedIds={["n"]}
         editingNoteId="n"
         handlers={{ ...base.handlers, onAction }}
       />,
@@ -424,7 +538,7 @@ describe("selection UI", () => {
 
   it("ignores board keys in any contenteditable element inside the board area", async () => {
     const onAction = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} handlers={{ ...base.handlers, onAction }} />);
     const editable = document.createElement("div");
     editable.contentEditable = "true";
     // jsdom does not implement isContentEditable
@@ -437,7 +551,7 @@ describe("selection UI", () => {
 
   it("does not take arrow keys from the tool buttons", async () => {
     const onAction = vi.fn(() => true);
-    render(<BoardView {...base} shapes={[rect]} selectedId="r" handlers={{ ...base.handlers, onAction }} />);
+    render(<BoardView {...base} shapes={[rect]} selectedIds={["r"]} handlers={{ ...base.handlers, onAction }} />);
     screen.getByRole("radio", { name: "Select" }).focus();
     await userEvent.keyboard("{ArrowRight}");
     expect(onAction).not.toHaveBeenCalled();
@@ -453,7 +567,7 @@ describe("keyboard shortcuts", () => {
       <BoardView
         {...base}
         shapes={[rect]}
-        selectedId="r"
+        selectedIds={["r"]}
         history={{ canUndo: true, canRedo: true, undo: vi.fn(), redo }}
         handlers={{ ...base.handlers, onAction }}
       />,
@@ -524,7 +638,7 @@ describe("keyboard shortcuts", () => {
 });
 
 describe("overlays at any zoom", () => {
-  const peers = [{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }];
+  const peers = [{ clientId: 2, shapeIds: ["r"], name: "Grace", color: "#4277ee" }];
   const props = { ...base, shapes: [s({ id: "r", x: 300, y: 200, w: 100, h: 50 })] };
   const box = (el: Element) => ({
     x: Number(el.getAttribute("x")),
@@ -585,6 +699,26 @@ describe("rendering cost", () => {
     act(() => void updateShape(board, ids[1]!, { x: 222 }));
     expect(normalizeRectCalls.xs).toEqual([222]);
     expect(screen.getByTestId(`shape-${ids[1]}`)).toBeInTheDocument();
+  });
+
+  it("draws only the shapes in view, and always the one being typed into and the selected ones", () => {
+    const shapes = [
+      s({ id: "near", x: 100, y: 100 }),
+      s({ id: "far", x: 50_000, y: 50_000 }),
+      s({ id: "typed", type: "note", x: -40_000, y: 0, text: "Hi" }),
+      s({ id: "chosen", x: 0, y: 30_000 }),
+    ];
+    const { rerender } = render(<BoardView {...base} shapes={shapes} editingNoteId="typed" selectedIds={["chosen"]} />);
+    expect(screen.getByTestId("shape-near")).toBeInTheDocument();
+    expect(screen.queryByTestId("shape-far")).not.toBeInTheDocument();
+    expect(screen.getByTestId("note-text-typed")).toBeInTheDocument();
+    expect(screen.getByTestId("shape-chosen")).toBeInTheDocument();
+    // The count is of the whole board, not of what is drawn.
+    expect(screen.getByTestId("board-count")).toHaveTextContent("4 shapes");
+    // Panned to the far shape: it is drawn now, and the one left behind is not.
+    rerender(<BoardView {...base} shapes={shapes} camera={{ x: 49_900, y: 49_900, zoom: 1 }} />);
+    expect(screen.getByTestId("shape-far")).toBeInTheDocument();
+    expect(screen.queryByTestId("shape-near")).not.toBeInTheDocument();
   });
 });
 
@@ -662,7 +796,7 @@ describe("Notices", () => {
     id: "n1",
     kind: "deleted" as const,
     message: "Someone deleted a shape you were editing",
-    copy: s({ id: "gone" }),
+    copies: [s({ id: "gone" })],
   };
 
   it("is a polite live region that is present even when empty", () => {
@@ -806,8 +940,8 @@ describe("Camera in the board view", () => {
     const props = {
       ...base,
       shapes: [s({ id: "r", x: 300, y: 200 })],
-      selectedId: "r",
-      peerSelections: [{ clientId: 2, shapeId: "r", name: "Grace", color: "#4277ee" }],
+      selectedIds: ["r"],
+      peerSelections: [{ clientId: 2, shapeIds: ["r"], name: "Grace", color: "#4277ee" }],
       pointers: [{ id: 2, name: "Grace", color: "#4277ee", x: 320, y: 220, tool: null }],
     };
     const outlines = () => {
@@ -849,7 +983,7 @@ describe("Camera in the board view", () => {
     expect(screen.getByTestId("pointer-2")).toHaveAttribute("transform", "translate(10 20) scale(0.25)");
   });
 
-  it("wheel pans, ctrl+wheel zooms around the cursor, and both stop the page from scrolling", () => {
+  it("wheel pans, ctrl+wheel zooms around the cursor, and both stop the page from scrolling", async () => {
     const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
     render(<BoardView {...base} cameraActions={cameraActions} />);
     const surface = screen.getByTestId("board-surface");
@@ -857,6 +991,8 @@ describe("Camera in the board view", () => {
     act(() => void surface.dispatchEvent(pan));
     expect(cameraActions.panBy).toHaveBeenCalledWith(-5, -30);
     expect(pan.defaultPrevented).toBe(true);
+    // Wheel steps are applied at most once per animation frame: let the frame of the first one pass.
+    await act(nextFrame);
     const pinch = new WheelEvent("wheel", {
       bubbles: true,
       cancelable: true,
@@ -871,6 +1007,58 @@ describe("Camera in the board view", () => {
     expect([x, y]).toEqual([40, 60]);
     expect(factor).toBeGreaterThan(1);
     expect(pinch.defaultPrevented).toBe(true);
+  });
+
+  it("applies wheel steps that arrive within one frame together in the next frame, in order", async () => {
+    const cameraActions = { panBy: vi.fn(), zoomAt: vi.fn(), zoomBy: vi.fn(), reset: vi.fn() };
+    render(<BoardView {...base} cameraActions={cameraActions} />);
+    const surface = screen.getByTestId("board-surface");
+    const wheel = (init: WheelEventInit) =>
+      act(() => void surface.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init })));
+    wheel({ deltaY: 10 });
+    wheel({ deltaY: 20 });
+    wheel({ ctrlKey: true, deltaY: -50 });
+    expect(cameraActions.panBy.mock.calls).toEqual([[-0, -10]]);
+    expect(cameraActions.zoomAt).not.toHaveBeenCalled();
+    await act(nextFrame);
+    expect(cameraActions.panBy.mock.calls).toEqual([
+      [-0, -10],
+      [-0, -20],
+    ]);
+    expect(cameraActions.zoomAt).toHaveBeenCalledTimes(1);
+    // A button press applies what is waiting first, so it acts on the camera the wheel left.
+    wheel({ deltaY: 30 });
+    expect(cameraActions.panBy).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTestId("zoom-in"));
+    expect(cameraActions.panBy).toHaveBeenCalledTimes(3);
+    expect(cameraActions.panBy.mock.invocationCallOrder[2]!).toBeLessThan(
+      cameraActions.zoomBy.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("hands every pointer move of a drag to the board, a frame at a time, and all of them before the release", () => {
+    const calls: string[] = [];
+    const handlers = {
+      ...base.handlers,
+      onPointerDown: () => void calls.push("down"),
+      onPointerMove: (p: { x: number }) => void calls.push(`move ${p.x}`),
+      onPointerUp: (p: { x: number }) => void calls.push(`up ${p.x}`),
+    };
+    render(<BoardView {...base} handlers={handlers} />);
+    const surface = screen.getByTestId("board-surface");
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1600,
+      height: 1000,
+    } as DOMRect);
+    fire(surface, "pointerdown", { clientX: 10, clientY: 10 });
+    fire(surface, "pointermove", { clientX: 20, clientY: 10 });
+    fire(surface, "pointermove", { clientX: 30, clientY: 10 });
+    fire(surface, "pointermove", { clientX: 40, clientY: 10 });
+    expect(calls).toEqual(["down", "move 20"]);
+    fire(surface, "pointerup", { clientX: 40, clientY: 10 });
+    expect(calls).toEqual(["down", "move 20", "move 30", "move 40", "up 40"]);
   });
 
   it("pans with a middle-button drag and does not draw", () => {
@@ -978,6 +1166,28 @@ describe("Camera in the board area", () => {
     expect(surface).toHaveAttribute("viewBox", "0 0 1600 1000");
   });
 
+  it("places a shape on a click without a drag, the same size on screen, then returns to Select with it selected (regression)", async () => {
+    const { board, surface } = setup();
+    const click = (x: number, y: number) =>
+      act(() => {
+        const at = { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: y };
+        surface.dispatchEvent(new PointerEvent("pointerdown", at));
+        surface.dispatchEvent(new PointerEvent("pointerup", at));
+      });
+    await userEvent.click(screen.getByTestId("tool-rect"));
+    click(400, 250); // the surface centre: world (800, 500) at the fitted 50% zoom
+    // 160 x 100 screen pixels at 50% is 320 x 200 world units, centred on the click.
+    expect(readShapes(board)).toMatchObject([{ type: "rect", x: 640, y: 400, w: 320, h: 200 }]);
+    expect(screen.getByTestId("tool-select")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("shape-toolbar")).toBeInTheDocument();
+    expect(screen.getByTestId("selection-status")).toHaveTextContent("Selected rectangle");
+
+    await userEvent.click(screen.getByTestId("tool-line"));
+    click(100, 50);
+    expect(readShapes(board)[1]).toMatchObject({ type: "line", x: 40, y: 100, w: 320, h: 0 });
+    expect(screen.getByTestId("tool-select")).toHaveAttribute("aria-checked", "true");
+  });
+
   it("remembers the camera per workspace in localStorage and tolerates blocked storage", () => {
     const first = setup("w1");
     wheel(first.surface, { deltaX: 0, deltaY: -100 });
@@ -993,5 +1203,96 @@ describe("Camera in the board area", () => {
     const blocked = setup("w2");
     expect(() => wheel(blocked.surface, { deltaY: -100 })).not.toThrow();
     vi.restoreAllMocks();
+  });
+});
+
+describe("multi-select UI", () => {
+  const a = s({ id: "a", x: 0, y: 0 });
+  const b = s({ id: "b", x: 300, y: 50 });
+  const c = s({ id: "c", x: 600, y: 0 });
+
+  it("outlines every selected shape without resize handles, announces the count and keeps the shape actions", () => {
+    render(<BoardView {...base} shapes={[a, b, c]} selectedIds={["a", "b"]} />);
+    expect(screen.getAllByTestId("selection")).toHaveLength(2);
+    expect(screen.queryByTestId("handle-se")).toBeNull();
+    expect(screen.getByTestId("selection-status")).toHaveTextContent("Selected 2 shapes");
+    expect(screen.getByTestId("shape-toolbar")).toBeInTheDocument();
+  });
+
+  it("draws the marquee being dragged, in world units, out of the way of the pointer", () => {
+    render(<BoardView {...base} shapes={[a]} selectedIds={[]} marquee={{ x: 10, y: 20, w: 300, h: 40 }} />);
+    const m = screen.getByTestId("marquee");
+    expect(["x", "y", "width", "height"].map((k) => m.getAttribute(k))).toEqual(["10", "20", "300", "40"]);
+    expect(m).toHaveAttribute("pointer-events", "none");
+    expect(m).toHaveAttribute("vector-effect", "non-scaling-stroke");
+  });
+
+  it("says who holds a shape when a drag of the selection was refused", () => {
+    const { rerender } = render(<BoardView {...base} shapes={[a, b]} selectedIds={["a", "b"]} />);
+    expect(screen.queryByTestId("drag-refused")).toBeNull();
+    rerender(<BoardView {...base} shapes={[a, b]} selectedIds={["a", "b"]} refusedBy="Grace" />);
+    expect(screen.getByTestId("drag-refused")).toHaveTextContent(
+      "Grace is moving one of these shapes, so nothing was moved",
+    );
+  });
+
+  it("passes Shift with the press, and only then", () => {
+    const onPointerDown = vi.fn();
+    render(<BoardView {...base} shapes={[a]} handlers={{ ...base.handlers, onPointerDown }} />);
+    const surface = screen.getByTestId("board-surface");
+    const press = (shiftKey: boolean) =>
+      act(
+        () =>
+          void surface.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, button: 0, shiftKey }),
+          ),
+      );
+    press(true);
+    expect(onPointerDown).toHaveBeenLastCalledWith(expect.anything(), undefined, { shiftKey: true });
+    press(false);
+    expect(onPointerDown).toHaveBeenLastCalledWith(expect.anything(), undefined);
+  });
+
+  it("outlines each shape of another person's selection in their colour, names them once, and skips locked ones", () => {
+    render(
+      <BoardView
+        {...base}
+        shapes={[a, b, c]}
+        locks={{ c: { name: "Grace" } }}
+        peerSelections={[{ clientId: 2, shapeIds: ["a", "b", "c", "gone"], name: "Grace", color: "#4277ee" }]}
+      />,
+    );
+    const group = screen.getByTestId("peer-selection");
+    expect(group).toHaveAttribute("data-count", "2");
+    expect(screen.getByTestId("peer-selection-a")).toBeInTheDocument();
+    expect(screen.getByTestId("peer-selection-b")).toBeInTheDocument();
+    expect(screen.queryByTestId("peer-selection-c")).toBeNull(); // the lock outline covers it
+    const lines = group.querySelectorAll(".peer-selection-line");
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toHaveAttribute("stroke", "#4277ee");
+      expect(line).toHaveClass("peer-selection-line"); // dotted, from the stylesheet
+    }
+    expect(group.querySelectorAll("text")).toHaveLength(1);
+    expect(group).toHaveTextContent(/^Grace$/);
+    // the name sits above the highest outline (a, at y = 0), not the first in the list
+    const y = Number(/translate\(\S+ (\S+)\)/.exec(group.querySelector("text")!.getAttribute("transform")!)![1]);
+    expect(y).toBeLessThan(0);
+  });
+
+  it("draws two people's selections separately, each in their own colour", () => {
+    render(
+      <BoardView
+        {...base}
+        shapes={[a, b]}
+        peerSelections={[
+          { clientId: 2, shapeIds: ["a", "b"], name: "Grace", color: "#4277ee" },
+          { clientId: 3, shapeIds: ["b"], name: "Ben", color: "#e14545" },
+        ]}
+      />,
+    );
+    const groups = screen.getAllByTestId("peer-selection");
+    expect(groups.map((g) => g.textContent)).toEqual(["Grace", "Ben"]);
+    expect(groups[1]!.querySelector(".peer-selection-line")).toHaveAttribute("stroke", "#e14545");
   });
 });

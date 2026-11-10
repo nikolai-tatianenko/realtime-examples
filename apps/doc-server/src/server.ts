@@ -107,7 +107,12 @@ export const DEFAULT_ALLOWED_ORIGINS = [
 /** After a failed snapshot write, wait this long before trying again, doubling up to the maximum. */
 const SAVE_RETRY_MS = 1_000;
 const SAVE_RETRY_MAX_MS = 60_000;
-const MAX_AWARENESS_STATE_CHARS = 1024;
+/**
+ * Largest awareness state, as JSON. A full selection plus a full group drag is 2 x 50 ids of up to 64 characters
+ * (about 6.8 KB); everything else a client publishes is a few hundred bytes. The schema bounds every field but the
+ * free-form editor `cursor`, so this cap is what bounds that one.
+ */
+const MAX_AWARENESS_STATE_CHARS = 8 * 1024;
 /** Echoes carry every peer in the room, so this bounds room size for honest clients and work per frame for others. */
 const MAX_AWARENESS_ENTRIES_PER_FRAME = 256;
 
@@ -208,7 +213,7 @@ export async function startDocServer({
   });
   const wss = new WebSocketServer({
     server: httpServer,
-    maxPayload: 1024 * 1024,
+    maxPayload: BOARD_LIMITS.maxFrameBytes,
     verifyClient: ({ origin }: { origin: string }) => !origin || allowedOrigins.includes(origin),
   });
 

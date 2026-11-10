@@ -384,6 +384,14 @@ describe("doc server", () => {
       ["a colour that is not a hex colour", { user: { name: "eve", color: "red; background:url(//evil.test)" } }],
       ["unknown fields", { user, isAdmin: true }],
       ["an oversized state", { user: { name: "x".repeat(2000), color: "#ff0000" } }],
+      ["a selection with a non-string id", { user, selection: { ids: ["a", 7] } }],
+      ["a selection of 51 ids", { user, selection: { ids: Array.from({ length: 51 }, (_, i) => `s${i}`) } }],
+      ["a selection with an over-long id", { user, selection: { ids: ["x".repeat(65)] } }],
+      ["a selection with an extra field", { user, selection: { ids: ["a"], name: "Alice" } }],
+      ["a group drag of 51 ids", { user, dragging: { ids: Array.from({ length: 51 }, (_, i) => `s${i}`), at: 1 } }],
+      ["a group drag with a non-string id", { user, dragging: { ids: [["a"]], at: 1 } }],
+      // Valid fields, but past the size cap: `cursor` is free-form, so the cap is what bounds it.
+      ["a state over 8 KiB", { user, cursor: { anchor: "x".repeat(8200), head: null } }],
     ])("closes a connection that publishes %s", async (_label, state) => {
       const { server } = await boot();
       const ws = await raw(server.port);
@@ -391,6 +399,21 @@ describe("doc server", () => {
       ws.send(awarenessFrame([{ id: 4242, state }]));
 
       expect(await closeCode(ws)).toBe(1008);
+    });
+
+    it("relays a full-size selection and group drag: 50 ids of 64 characters each", async () => {
+      const { server } = await boot();
+      const watcher = client(server.port);
+      await synced(watcher.provider);
+      const ws = await raw(server.port);
+      let closed = false;
+      ws.once("close", () => (closed = true));
+      const ids = Array.from({ length: 50 }, (_, i) => String(i).padStart(64, "f"));
+
+      ws.send(awarenessFrame([{ id: 4500, state: { user, selection: { ids }, dragging: { ids, at: 1 } } }]));
+
+      await expect.poll(() => watcher.provider.awareness.getStates().get(4500)?.selection?.ids?.length).toBe(50);
+      expect(closed).toBe(false);
     });
 
     it("limits how many identities one connection can claim", async () => {

@@ -1,5 +1,5 @@
 import type { DocSession } from "@realtime/collab-editor";
-import { awarenessStateSchema, type AwarenessState } from "@realtime/protocol";
+import { awarenessStateSchema, BOARD_LIMITS, type AwarenessState } from "@realtime/protocol";
 import { lockedBy, observeShapes, type Board } from "@realtime/whiteboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -13,22 +13,41 @@ const EXPIRY_CHECK_MS = 1000;
 /** Who is dragging a shape, by shape id. */
 export type Locks = Record<string, { name: string }>;
 
+/** One id, several ids, or nothing. */
+export type IdTarget = string | readonly string[] | null;
+
+const EMPTY: readonly string[] = [];
+
+/** `target` as a list without duplicates, cut to the selection cap (awareness rejects a longer list). */
+function toIds(target: IdTarget): string[] {
+  if (target === null) return [];
+  const list = typeof target === "string" ? [target] : target;
+  return [...new Set(list)].slice(0, BOARD_LIMITS.maxSelection);
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
 /**
- * The local selection and the advisory drag lock.
+ * The local selection (a set of shape ids) and the advisory drag lock.
  *
- * The lock lives in awareness (`dragging: { id, at }`) and only decides whether the UI lets you START a drag; the CRDT
- * decides the final position if two users race anyway. Everything read from other users is validated first.
+ * The selection is published in awareness as `selection: { ids }` and the lock as `dragging: { ids, at }`, both at
+ * most `BOARD_LIMITS.maxSelection` ids, so a group drag locks every shape it moves. The lock only decides whether the
+ * UI lets you START a drag; the CRDT decides the final position if two users race anyway. Everything read from other
+ * users is validated first.
  *
- * @param board The shared board; a selected shape that gets deleted is deselected.
- * @param awareness Used to publish `selected` and `dragging` and to read other people's drags.
- * @returns `selectedId`; `select`; `beginDrag` (false, and nothing done, when someone else holds the shape);
- *   `endDrag`; `lockedByOther`; and `locks`, the current locks held by others, for rendering outlines.
+ * @param board The shared board; selected shapes that get deleted are deselected.
+ * @param awareness Used to publish `selection` and `dragging` and to read other people's drags.
+ * @returns `selectedIds` (in the order they were selected); `selectedId`, the id when exactly one shape is selected;
+ *   `select` (one id, a list, or `null`); `toggle`; `beginDrag` (false, and nothing done, when someone else holds any
+ *   of the shapes); `endDrag`; `lockedByOther` (the holder of any of the given shapes); and `locks`, the current locks
+ *   held by others, for rendering outlines.
  */
 export function useSelection(board: Board, awareness: Awareness) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<readonly string[]>(EMPTY);
   const [locks, setLocks] = useState<Locks>({});
-  const selectedRef = useRef<string | null>(null);
-  const dragId = useRef<string | null>(null);
+  const selectedRef = useRef<readonly string[]>(EMPTY);
+  const dragIds = useRef<readonly string[] | null>(null);
   const heartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
 
   /** Other people's awareness states that pass validation. */
@@ -42,26 +61,38 @@ export function useSelection(board: Board, awareness: Awareness) {
   }, [awareness]);
 
   const lockedByOther = useCallback(
-    (id: string) => {
-      const holder = lockedBy(validStates(), id, awareness.clientID, Date.now());
+    (ids: string | readonly string[]) => {
+      const holder = lockedBy(validStates(), ids, awareness.clientID, Date.now());
       return holder ? { name: holder.name } : null;
     },
     [awareness, validStates],
   );
 
   const select = useCallback(
-    (id: string | null) => {
-      selectedRef.current = id;
-      setSelectedId(id);
-      awareness.setLocalStateField("selected", id);
+    (target: IdTarget) => {
+      const ids = toIds(target);
+      if (sameIds(ids, selectedRef.current)) return;
+      selectedRef.current = ids.length === 0 ? EMPTY : ids;
+      setSelectedIds(selectedRef.current);
+      awareness.setLocalStateField("selection", ids.length === 0 ? null : { ids });
     },
     [awareness],
+  );
+
+  /** Adds `id` to the selection, or takes it out when it is in already. */
+  const toggle = useCallback(
+    (id: string) => {
+      const current = selectedRef.current;
+      select(current.includes(id) ? current.filter((s) => s !== id) : [...current, id]);
+    },
+    [select],
   );
 
   useEffect(
     () =>
       observeShapes(board, ({ deleted }) => {
-        if (selectedRef.current && deleted.includes(selectedRef.current)) select(null);
+        const current = selectedRef.current;
+        if (current.some((id) => deleted.includes(id))) select(current.filter((id) => !deleted.includes(id)));
       }),
     [board, select],
   );
@@ -78,8 +109,10 @@ export function useSelection(board: Board, awareness: Awareness) {
       for (const [clientId, state] of states) {
         if (clientId === awareness.clientID || !state.dragging) continue;
         any = true;
-        const holder = lockedBy(states, state.dragging.id, awareness.clientID, now);
-        if (holder) next[state.dragging.id] = { name: holder.name };
+        for (const id of state.dragging.ids) {
+          const holder = lockedBy(states, id, awareness.clientID, now);
+          if (holder) next[id] = { name: holder.name };
+        }
       }
       setLocks((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       // A holder that stopped sending leaves no awareness event behind, so look again until the stamp expires.
@@ -94,22 +127,23 @@ export function useSelection(board: Board, awareness: Awareness) {
   }, [awareness, validStates]);
 
   const stampDrag = useCallback(() => {
-    if (dragId.current) awareness.setLocalStateField("dragging", { id: dragId.current, at: Date.now() });
+    if (dragIds.current) awareness.setLocalStateField("dragging", { ids: dragIds.current, at: Date.now() });
   }, [awareness]);
 
   const endDrag = useCallback(() => {
     if (heartbeat.current) clearInterval(heartbeat.current);
     heartbeat.current = null;
-    if (dragId.current === null) return;
-    dragId.current = null;
+    if (dragIds.current === null) return;
+    dragIds.current = null;
     awareness.setLocalStateField("dragging", null);
   }, [awareness]);
 
   const beginDrag = useCallback(
-    (id: string) => {
-      if (lockedByOther(id)) return false;
+    (target: string | readonly string[]) => {
+      const ids = toIds(target);
+      if (ids.length === 0 || lockedByOther(ids)) return false;
       if (heartbeat.current) clearInterval(heartbeat.current);
-      dragId.current = id;
+      dragIds.current = ids;
       stampDrag();
       // The model counts 5 s from `at`, so a pointer held still must keep stamping or it would lose the lock.
       heartbeat.current = setInterval(stampDrag, HEARTBEAT_MS);
@@ -121,10 +155,11 @@ export function useSelection(board: Board, awareness: Awareness) {
   useEffect(
     () => () => {
       endDrag();
-      awareness.setLocalStateField("selected", null);
+      awareness.setLocalStateField("selection", null);
     },
     [awareness, endDrag],
   );
 
-  return { selectedId, select, beginDrag, endDrag, lockedByOther, locks };
+  const selectedId = selectedIds.length === 1 ? selectedIds[0]! : null;
+  return { selectedIds, selectedId, select, toggle, beginDrag, endDrag, lockedByOther, locks };
 }

@@ -53,7 +53,7 @@ test("every tool is reachable and operable by keyboard", async ({ browser }) => 
   // The tools are one radio group: Tab reaches the active tool, the arrow keys choose the others and wrap around.
   await page.getByTestId("workspace-username").focus();
   await tabTo(page, "tool-select");
-  for (const tool of ["pen", "rect", "ellipse", "arrow", "note", "select"]) {
+  for (const tool of ["pen", "rect", "ellipse", "diamond", "arrow", "line", "text", "note", "select"]) {
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId(`tool-${tool}`)).toBeFocused();
     await expect(page.getByTestId(`tool-${tool}`)).toHaveAttribute("aria-checked", "true");
@@ -75,6 +75,8 @@ test("every tool is reachable and operable by keyboard", async ({ browser }) => 
   await page.keyboard.press("ArrowDown");
   await expect.poll(async () => readShape(page, id)).toMatchObject({ x: start.x + 10, y: start.y + 1 });
 
+  await tabTo(page, "color-menu"); // the colours open from the Color button
+  await page.keyboard.press("Enter");
   await tabTo(page, "color-e14545");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId(`shape-${id}`)).toHaveAttribute("stroke", "#e14545");
@@ -99,7 +101,14 @@ test("every tool is reachable and operable by keyboard", async ({ browser }) => 
   await expect(page.getByTestId(`shape-${id}`)).toBeVisible();
   await page.getByTestId("tool-select").focus();
   await tabTo(page, "undo");
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await readShapes(page)).length).toBe(0);
-  await expect(page.getByTestId("undo")).toBeDisabled();
+  // How many steps draw, nudge, recolour and bring-to-front make depends on how fast this machine is (Yjs merges
+  // changes closer than 500 ms into one), so press Undo until it disables instead of assuming one press. The number of
+  // steps is 1 to 4; what must hold is the end state: the whole history is undone and the board is empty.
+  const undo = page.getByTestId("undo");
+  for (let step = 0; step < 4 && (await undo.isEnabled()); step++) {
+    await undo.press("Enter");
+    await expect.poll(async () => (await readShapes(page)).length).toBeLessThanOrEqual(1);
+  }
+  await expect(undo).toBeDisabled();
+  expect(await readShapes(page)).toHaveLength(0);
 });

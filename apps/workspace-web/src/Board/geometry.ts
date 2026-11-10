@@ -1,4 +1,4 @@
-import { BOARD_LIMITS, type Shape } from "@realtime/protocol";
+import { BOARD_LIMITS, type Shape, type ShapeType } from "@realtime/protocol";
 
 /** The world is unbounded for the user; shapes are kept within the limit the protocol accepts. */
 export const WORLD_MIN = -BOARD_LIMITS.maxCoord;
@@ -23,19 +23,150 @@ export function normalizeRect(a: Point, b: Point): Rect {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
 }
 
+/** The size, in screen pixels, of a shape placed by a click with a shape tool; a line or an arrow is `w` long. */
+export const PLACED_SHAPE_PX = { w: 160, h: 100 } as const;
+
+/**
+ * The box of a shape placed by a click (no drag) with a shape tool at `at`: 160 x 100 screen pixels divided by the
+ * zoom, so it looks the same size on screen at any zoom, centred on the click. A line or an arrow is a 160-pixel
+ * horizontal segment pointing right. The whole box stays inside the world.
+ */
+export function placedShapeBox(kind: "rect" | "ellipse" | "diamond" | "arrow" | "line", at: Point, zoom: number): Rect {
+  const clamp = (v: number, size: number) => Math.max(WORLD_MIN, Math.min(WORLD_MAX - size, v));
+  const w = Math.min(PLACED_SHAPE_PX.w / zoom, WORLD_MAX - WORLD_MIN);
+  const h = kind === "arrow" || kind === "line" ? 0 : Math.min(PLACED_SHAPE_PX.h / zoom, WORLD_MAX - WORLD_MIN);
+  return { x: clamp(at.x - w / 2, w), y: clamp(at.y - h / 2, h), w, h };
+}
+
 /** Slack around a shape, in world units, so thin lines and dots are easy to hit. */
 const HIT_SLACK = 6;
 
-/** The id of the topmost shape (highest `z`) whose bounds contain the point, or `null` on empty space. */
+/** Stroke width of a shape that has none: the width every shape had before widths could be chosen. */
+export const DEFAULT_STROKE_WIDTH = 4;
+
+/** Distance from `p` to the segment from `a` to `b` (to the point itself when they coincide). */
+export function distanceToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/** The two ends of an arrow head's strokes, back from the tip, in world units. Shared by drawing and hit-testing. */
+export function arrowHead(shape: Pick<Shape, "x" | "y" | "w" | "h">): [Point, Point] {
+  const tipX = shape.x + shape.w;
+  const tipY = shape.y + shape.h;
+  const angle = Math.atan2(shape.h, shape.w);
+  const size = Math.min(28, Math.hypot(shape.w, shape.h) / 2);
+  return [
+    { x: tipX - size * Math.cos(angle - Math.PI / 6), y: tipY - size * Math.sin(angle - Math.PI / 6) },
+    { x: tipX - size * Math.cos(angle + Math.PI / 6), y: tipY - size * Math.sin(angle + Math.PI / 6) },
+  ];
+}
+
+/**
+ * Whether the point is on the shape as drawn, with `HIT_SLACK` around it: an ellipse and a diamond by their outline
+ * (filled or not, the inside counts), a line or an arrow near its strokes (wider strokes are easier to hit), and every
+ * other shape by its box. A point outside the shape but inside its box is free for whatever lies behind.
+ */
+export function hitShape(shape: Shape, x: number, y: number): boolean {
+  const r = boxOf(shape);
+  const p = { x, y };
+  switch (shape.type) {
+    case "ellipse":
+    case "diamond": {
+      const dx = Math.abs(x - (r.x + r.w / 2)) / (r.w / 2 + HIT_SLACK);
+      const dy = Math.abs(y - (r.y + r.h / 2)) / (r.h / 2 + HIT_SLACK);
+      return shape.type === "ellipse" ? dx * dx + dy * dy <= 1 : dx + dy <= 1;
+    }
+    case "line":
+    case "arrow": {
+      const reach = HIT_SLACK + (shape.strokeWidth ?? DEFAULT_STROKE_WIDTH) / 2;
+      const tail = { x: shape.x, y: shape.y };
+      const tip = { x: shape.x + shape.w, y: shape.y + shape.h };
+      if (distanceToSegment(p, tail, tip) <= reach) return true;
+      return shape.type === "arrow" && arrowHead(shape).some((end) => distanceToSegment(p, end, tip) <= reach);
+    }
+    default:
+      return x >= r.x - HIT_SLACK && x <= r.x + r.w + HIT_SLACK && y >= r.y - HIT_SLACK && y <= r.y + r.h + HIT_SLACK;
+  }
+}
+
+/** The id of the topmost shape (highest `z`) under the point (see {@link hitShape}), or `null` on empty space. */
 export function hitTest(shapes: Shape[], x: number, y: number): string | null {
   let best: Shape | null = null;
   for (const shape of shapes) {
-    const r = normalizeRect({ x: shape.x, y: shape.y }, { x: shape.x + shape.w, y: shape.y + shape.h });
-    const inside =
-      x >= r.x - HIT_SLACK && x <= r.x + r.w + HIT_SLACK && y >= r.y - HIT_SLACK && y <= r.y + r.h + HIT_SLACK;
-    if (inside && (!best || shape.z >= best.z)) best = shape;
+    if ((!best || shape.z >= best.z) && hitShape(shape, x, y)) best = shape;
   }
   return best ? best.id : null;
+}
+
+/**
+ * How free text is set, in world units: a monospace font, so the box can be worked out from the characters alone,
+ * the same on every screen and without measuring the DOM. The view uses the same numbers.
+ */
+export const TEXT_METRICS = { fontSize: 20, lineHeight: 26, charWidth: 12, pad: 4 } as const;
+
+/** The size of free text: as wide as its longest line (room for the caret when empty), as tall as its lines. */
+export function textBox(text: string): { w: number; h: number } {
+  const lines = text.split("\n");
+  const longest = Math.max(1, ...lines.map((line) => line.length));
+  const { charWidth, lineHeight, pad } = TEXT_METRICS;
+  return { w: longest * charWidth + 2 * pad, h: lines.length * lineHeight + 2 * pad };
+}
+
+/**
+ * Free text with its box worked out from its text; any other shape unchanged (the same object). The box is never
+ * written to the document: it follows from the merged text, so two people typing at once cannot race on a width.
+ */
+export function fitText(shape: Shape): Shape {
+  if (shape.type !== "text") return shape;
+  const { w, h } = textBox(shape.text ?? "");
+  return shape.w === w && shape.h === h ? shape : { ...shape, w, h };
+}
+
+/** Whether a shape gets resize handles: not a pen stroke (immutable) and not free text (it is sized by its text). */
+export const isResizable = (type: ShapeType): boolean => type !== "pen" && type !== "text";
+
+/** A shape's box with positive width and height (an arrow's `w`/`h` are signed). */
+const boxOf = (s: Pick<Shape, "x" | "y" | "w" | "h">): Rect =>
+  normalizeRect({ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h });
+
+/**
+ * The ids of the shapes a marquee from `a` to `b` touches (intersects, edges included), bottom to top. Both corners
+ * are world coordinates, so the result depends only on what the user sees under the rectangle, at any zoom, and the
+ * corners can come in any order (a drag up and to the left works the same).
+ */
+export function shapesInRect(shapes: readonly Shape[], a: Point, b: Point): string[] {
+  const m = normalizeRect(a, b);
+  return shapes
+    .filter((s) => {
+      const r = boxOf(s);
+      return r.x <= m.x + m.w && r.x + r.w >= m.x && r.y <= m.y + m.h && r.y + r.h >= m.y;
+    })
+    .map((s) => s.id);
+}
+
+/**
+ * The part of (`dx`,`dy`) a group move may use so the box around every shape stays inside the world: at a world edge
+ * the whole group stops, instead of the shapes nearest the edge stopping while the others go on.
+ */
+export function clampGroupDelta(
+  shapes: ReadonlyArray<Pick<Shape, "x" | "y" | "w" | "h">>,
+  dx: number,
+  dy: number,
+): { dx: number; dy: number } {
+  if (shapes.length === 0) return { dx, dy };
+  const boxes = shapes.map(boxOf);
+  const left = Math.min(...boxes.map((r) => r.x));
+  const top = Math.min(...boxes.map((r) => r.y));
+  const right = Math.max(...boxes.map((r) => r.x + r.w));
+  const bottom = Math.max(...boxes.map((r) => r.y + r.h));
+  return {
+    dx: Math.max(WORLD_MIN - left, Math.min(dx, WORLD_MAX - right)),
+    dy: Math.max(WORLD_MIN - top, Math.min(dy, WORLD_MAX - bottom)),
+  };
 }
 
 /**
@@ -114,7 +245,9 @@ function sameShape(a: Shape, b: Shape): boolean {
     a.h !== b.h ||
     a.color !== b.color ||
     a.z !== b.z ||
-    a.text !== b.text
+    a.text !== b.text ||
+    a.strokeWidth !== b.strokeWidth ||
+    a.fill !== b.fill
   ) {
     return false;
   }
