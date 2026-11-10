@@ -5,10 +5,16 @@
   "description": "The status task of `pnpm dev`: a live table of every app's named URL and whether it is up.",
   "scripts": {
     "dev": "node ../../scripts/dev-urls.mjs --watch",
-    "test": "node --test"
+    "lint": "eslint . ../../scripts",
+    "test": "node --test",
+    "coverage": "mkdir -p coverage && node --test --experimental-test-coverage --test-coverage-include='../../scripts/**' --test-coverage-lines=60 --test-coverage-branches=80 --test-coverage-functions=50 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info"
   },
   "nx": {
     "name": "dashboard",
+    "tags": [
+      "type:tool",
+      "scope:dev"
+    ],
     "targets": {
       "test": {
         "inputs": [
@@ -34,6 +40,20 @@
             "target": "dev",
             "waitFor": "started"
           }
+        ]
+      },
+      "coverage": {
+        "inputs": [
+          "default",
+          "{workspaceRoot}/scripts/**/*",
+          "{workspaceRoot}/apps/*/package.json"
+        ]
+      },
+      "lint": {
+        "inputs": [
+          "default",
+          "lintConfig",
+          "{workspaceRoot}/scripts/**/*"
         ]
       }
     }

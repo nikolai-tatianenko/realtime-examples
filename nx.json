@@ -9,7 +9,14 @@
   },
   "defaultBase": "main",
   "namedInputs": {
-    "sharedGlobals": ["{workspaceRoot}/tsconfig.base.json", "{workspaceRoot}/pnpm-lock.yaml"],
+    "sharedGlobals": [
+      "{workspaceRoot}/tsconfig.base.json",
+      "{workspaceRoot}/pnpm-lock.yaml",
+      "{workspaceRoot}/.nvmrc",
+      {
+        "runtime": "node --version"
+      }
+    ],
     "default": ["{projectRoot}/**/*", "sharedGlobals"],
     "production": [
       "default",
@@ -18,6 +25,12 @@
       "!{projectRoot}/vitest.config.ts",
       "!{projectRoot}/.env.example",
       "!{projectRoot}/data/**/*"
+    ],
+    "lintConfig": [
+      "{workspaceRoot}/eslint.config.mjs",
+      {
+        "externalDependencies": ["eslint", "typescript-eslint", "eslint-plugin-react-hooks"]
+      }
     ]
   },
   "targetDefaults": {
@@ -33,6 +46,11 @@
       "outputs": ["{projectRoot}/dist", "{projectRoot}/.next", "!{projectRoot}/.next/cache"],
       "cache": true
     },
+    "lint": {
+      "inputs": ["default", "lintConfig"],
+      "outputs": [],
+      "cache": true
+    },
     "typecheck": {
       "inputs": ["default", "^production"],
       "outputs": [],
@@ -41,6 +59,12 @@
     "test": {
       "inputs": ["default", "^production"],
       "outputs": [],
+      "cache": true
+    },
+    "coverage": {
+      "dependsOn": [],
+      "inputs": ["default", "^production"],
+      "outputs": ["{projectRoot}/coverage"],
       "cache": true
     },
     "dev": {
@@ -54,6 +78,28 @@
     "dev:ports": {
       "cache": false,
       "continuous": true
+    }
+  },
+  "release": {
+    "projects": ["*", "!dashboard"],
+    "projectsRelationship": "fixed",
+    "releaseTag": {
+      "pattern": "v{version}"
+    },
+    "version": {
+      "conventionalCommits": true,
+      "fallbackCurrentVersionResolver": "disk"
+    },
+    "changelog": {
+      "workspaceChangelog": {
+        "file": "CHANGELOG.md",
+        "createRelease": false
+      },
+      "projectChangelogs": false
+    },
+    "git": {
+      "commit": false,
+      "tag": false
     }
   }
 }

@@ -8,7 +8,9 @@
     "build": "next build",
     "start": "next start --port 3100",
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@realtime/collab-editor": "workspace:*",
@@ -34,6 +36,10 @@
   },
   "nx": {
     "name": "web-workspace",
+    "tags": [
+      "type:app",
+      "scope:workspace"
+    ],
     "targets": {
       "dev": {
         "dependsOn": [

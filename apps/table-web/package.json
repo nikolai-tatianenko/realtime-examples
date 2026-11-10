@@ -8,7 +8,9 @@
     "build": "next build",
     "start": "next start --port 3000",
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@realtime/protocol": "workspace:*",
@@ -28,6 +30,10 @@
   },
   "nx": {
     "name": "web-table",
+    "tags": [
+      "type:app",
+      "scope:table"
+    ],
     "targets": {
       "dev": {
         "dependsOn": [

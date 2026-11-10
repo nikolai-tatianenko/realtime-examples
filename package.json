@@ -19,27 +19,51 @@
     "build": "nx run-many -t build",
     "typecheck": "nx run-many -t typecheck && tsc -p e2e",
     "test": "nx run-many -t test",
-    "lint": "eslint .",
-    "verify": "nx run-many -t typecheck && nx run-many -t test && nx run-many -t build && tsc -p e2e && eslint .",
-    "affected": "nx affected -t typecheck test build",
+    "coverage": "nx run-many -t coverage",
+    "coverage:summary": "node scripts/coverage-summary.mjs",
+    "lint": "nx run-many -t lint && pnpm lint:root",
+    "lint:root": "eslint e2e docs \"*.ts\" \"*.mjs\"",
+    "verify": "nx run-many -t lint typecheck && nx run-many -t coverage && nx run-many -t build && tsc -p e2e && pnpm lint:root",
+    "affected": "nx affected -t lint typecheck coverage build",
+    "affected:lint": "nx affected -t lint",
+    "affected:typecheck": "nx affected -t typecheck",
+    "affected:test": "nx affected -t test",
+    "affected:coverage": "nx affected -t coverage",
+    "affected:build": "nx affected -t build",
     "graph": "nx graph",
+    "release:dry-run": "nx release --dry-run --skip-publish --first-release",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "e2e": "playwright test"
+    "commit": "cz",
+    "commitlint:last": "commitlint --last --verbose",
+    "e2e": "playwright test",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
+    "@commitlint/cli": "21.2.4",
+    "@commitlint/config-conventional": "21.2.4",
     "@eslint/js": "^9.35.0",
+    "@nx/eslint-plugin": "24.0.5",
     "@playwright/test": "^1.65.0",
     "@types/node": "^22.20.5",
     "@vitest/coverage-v8": "^5.0.5",
+    "commitizen": "4.3.2",
+    "cz-git": "1.14.0",
     "eslint": "^9.35.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "globals": "^16.3.0",
+    "husky": "9.1.7",
+    "lint-staged": "17.6.0",
     "nx": "24.0.5",
     "portless": "0.17.0",
     "prettier": "3.6.2",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.43.0"
+  },
+  "config": {
+    "commitizen": {
+      "path": "node_modules/cz-git"
+    }
   }
 }
