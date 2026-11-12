@@ -1,8 +1,31 @@
 # Realtime examples
 
-Four small, production-shaped realtime systems in one **Nx** monorepo: typed WebSocket contracts, Node servers, Vite and Next.js clients, and end-to-end tests that drive several real browsers at once.
+**A multi-user whiteboard and document where conflicts are handled and shown, not hidden**, plus three other realtime patterns, in one **Nx** monorepo: typed WebSocket contracts, Node servers, Vite and Next.js clients, and end-to-end tests that drive several real browsers at once.
 
-**For reviewers.** The point is the decisions, not the demos: where the contract lives, who owns state, how bad input is refused, what happens on reconnect, and what is deliberately not solved yet ([What is left](docs/roadmap.md#what-is-left)). The same problem, many writers on one state, is solved three ways on purpose, and each trade-off is pinned by a test and written down in an [ADR](docs/adr/). Start with [ADR 0001](docs/adr/0001-crdt-for-documents-lww-for-cells.md), [`packages/protocol`](packages/protocol), [`apps/doc-server/src/server.ts`](apps/doc-server/src/server.ts) and [`e2e/conflicts.spec.ts`](e2e/conflicts.spec.ts).
+![Two people editing the same workspace: a shared document, a whiteboard with a selected shape, the other person's cursor and name, and a floating toolbar](apps/hub/public/shots/workspace.png)
+
+**For reviewers.** The point is the decisions, not the demos: where the contract lives, who owns state, how bad input is refused, what happens on reconnect, and what is deliberately not solved yet ([What is left](docs/roadmap.md#what-is-left)). The same problem, many writers on one state, is solved three ways on purpose, and each trade-off is pinned by a test and written down in an [ADR](docs/adr/). A fifteen-minute reading path:
+
+1. [ADR 0001](docs/adr/0001-crdt-for-documents-lww-for-cells.md) and [ADR 0002](docs/adr/0002-board-conflict-rules.md): why a CRDT for text and shapes, why last-write-wins for table cells, and what the user is told when someone has to lose.
+2. [`packages/protocol`](packages/protocol): the zod contracts every server checks on every frame.
+3. [`apps/doc-server/src/server.ts`](apps/doc-server/src/server.ts): limits, origin checks and crash safety around the sync relay.
+4. [`e2e/conflicts.spec.ts`](e2e/conflicts.spec.ts): the conflict rules proven with two real browsers.
+
+## Try it in two minutes
+
+```bash
+pnpm install
+pnpm dev                      # then open http://workspace.localhost:1355
+```
+
+Create a workspace and open the same URL in a second window (a private window gives you a second person). Then:
+
+- **Drag the same shape in both windows.** The second person sees a dashed outline with the first person's name and cannot grab it; if a race gets through, both screens end on the same position and the loser is told.
+- **Delete a shape the other person is editing.** They see "Someone deleted a shape you were editing" with a **Restore** button.
+- **Go offline** (browser DevTools, Network, Offline), edit both the text and the board, then go back online. Both sets of changes merge; nothing is overwritten.
+- **Undo** only reverts your own changes. Pan with the wheel, zoom with Ctrl or Cmd and the wheel, select several shapes with a drag on empty space.
+
+The rules behind each of these are in [Workspace with a whiteboard](docs/workspace.md).
 
 | Pattern                        | Demo                   | `pnpm dev` (portless)                      | `pnpm dev:ports` | Source                                                                                                      |
 | ------------------------------ | ---------------------- | ------------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -43,11 +66,11 @@ What an engineering manager or a principal engineer gets from reading this repo,
 
 Taken from the [gap list](docs/roadmap.md#what-is-left):
 
-- **Performance proof (rest of plan Task 6).** Culling and once-per-frame input handling are in; the load test with 2 000 shapes in two browsers and its measured numbers, and ADR 0003 (SVG with culling, not canvas, and when canvas would pay off) are not.
-- **Follow mode (Task 7).** You cannot follow another person's view yet.
-- **The rest of the e2e and docs pass (Task 8).** Two-browser tests cover pan and zoom, the marquee group move, per-user redo, the new shapes and export; the follow-mode test waits on Task 7, and ADR 0003 waits on the Task 6 load test.
+- **No measured load test yet.** Off-screen culling and once-per-frame input handling are in, but the run with 2 000 shapes in two browsers is not, so the README makes no performance claim. Its result will go into ADR 0003 (SVG with culling, not canvas, and when canvas would pay off).
+- **No follow mode.** You cannot yet lock your view to another person's.
+- **Gaps in the browser tests.** Two-browser tests cover pan and zoom, the marquee group move, per-user redo, the new shapes and export; follow mode and the load test will add theirs.
 - **No authentication.** There are no accounts: any client the origin check lets in can join any room; per-user quotas need authenticated sockets.
-- **No canvas renderer.** The board is SVG with off-screen culling; a canvas renderer is out of scope for now (it is the open question of ADR 0003).
+- **No canvas renderer.** The board is SVG with off-screen culling.
 - **No arrow binding.** Arrows do not stick to the shapes they point at.
 
 ## Run it
