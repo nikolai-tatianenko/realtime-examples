@@ -5,7 +5,7 @@ See [Run it](../README.md#run-it) at the top for the commands and URLs. Under `p
 | Command                                  | What it does                                           |
 | ---------------------------------------- | ------------------------------------------------------ |
 | `pnpm test` · `pnpm coverage`            | unit + integration tests, all packages (with coverage) |
-| `pnpm e2e`                               | 23 Playwright tests, two or three browsers             |
+| `pnpm e2e`                               | 31 Playwright tests, two or three browsers             |
 | `pnpm lint` · `pnpm typecheck`           | static gates, cached per project by Nx                 |
 | `pnpm build`                             | Vite build + `next build`, cached by Nx                |
 | `pnpm format` · `pnpm format:check`      | Prettier                                               |

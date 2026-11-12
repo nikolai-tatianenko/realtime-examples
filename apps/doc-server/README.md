@@ -18,7 +18,7 @@ pnpm --filter @realtime/doc-server start
 ## Test
 
 ```bash
-pnpm nx run ws-sync:test       # 94 tests over real sockets: sync, awareness ownership, caps, crash safety, the /rooms API, LWW versus CRDT
+pnpm nx run ws-sync:test       # 102 tests over real sockets: sync, awareness ownership, caps, crash safety, the /rooms API, LWW versus CRDT
 pnpm nx run ws-sync:coverage   # the same with v8 coverage and this project's thresholds
 pnpm nx run ws-sync:lint
 pnpm nx run ws-sync:typecheck

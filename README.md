@@ -23,6 +23,33 @@ Four small, production-shaped realtime systems in one **Nx** monorepo: typed Web
 
 The [hub](apps/hub) shows live which demos are running and links each one on the right URL for how you started it. Open any demo in two windows to watch it sync, or use the [test lab](docs/testing.md#by-hand-the-test-lab) to see them side by side.
 
+## Benefits
+
+What an engineering manager or a principal engineer gets from reading this repo, and where each claim can be checked.
+
+| You get                                                                            | Backed by                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One problem (many writers, one state) solved three ways, with the trade-offs named | last-write-wins (table), CRDT (document, whiteboard), validate-and-broadcast (chat); [ADR 0001](docs/adr/0001-crdt-for-documents-lww-for-cells.md), [ADR 0002](docs/adr/0002-board-conflict-rules.md)                                                                                   |
+| Conflict rules proven in real browsers, not only in unit tests                     | 31 Playwright tests in 9 files, two and three Chromium windows against a production build ([`e2e/conflicts.spec.ts`](e2e/conflicts.spec.ts), [`e2e/multiselect.spec.ts`](e2e/multiselect.spec.ts)); the `End-to-end (Playwright)` job in [CI](.github/workflows/ci.yml)                 |
+| A test suite that gates every project                                              | 764 unit and integration tests in 12 Nx projects (servers tested over real sockets); per-project coverage thresholds that fail the build; measured lines covered: `workspace-web` 97.7%, `whiteboard` 98.5%, `protocol` 100%, `doc-server` 93.7% ([coverage](docs/tooling.md#coverage)) |
+| Servers that treat every socket as hostile                                         | zod schemas in [`packages/protocol`](packages/protocol) on every inbound frame, size and count caps, origin allow-lists; 102 `doc-server` tests cover caps, awareness ownership and crash safety                                                                                        |
+| An honest record of what went wrong                                                | 91 rows in the [resolution log](docs/resolution-log.md): the problem, how it was found, the fix, and the test that now stops it coming back                                                                                                                                             |
+| Decisions with their cost written down                                             | [architecture decisions](docs/architecture.md) with a "cost / revisit when" column, and [ADRs](docs/adr/README.md) for the expensive ones                                                                                                                                               |
+| Monorepo tooling a team can adopt as is                                            | Nx with a local cache, `pnpm affected`, task readiness, named inputs and project tags whose module boundaries fail `pnpm lint` ([tooling](docs/tooling.md)); one `pnpm verify`; CI on affected projects; `nx release` dry run from conventional commits                                 |
+| Commit and dependency hygiene                                                      | commitlint and lint-staged hooks installed by `pnpm install`; pnpm refuses dependency versions younger than a week, with dated exclusions ([ADR 0005](docs/adr/0005-minimum-release-age.md))                                                                                            |
+| Accessibility checked, not assumed                                                 | axe in light and dark mode ([`e2e/a11y.spec.ts`](e2e/a11y.spec.ts)), keyboard selection of shapes (`e2e/shortcuts.spec.ts`), a 3:1 contrast test for every shape and guest colour                                                                                                       |
+
+### What is not done
+
+Taken from the [gap list](docs/roadmap.md#what-is-left):
+
+- **Performance proof (rest of plan Task 6).** Culling and once-per-frame input handling are in; the load test with 2 000 shapes in two browsers and its measured numbers, and ADR 0003 (SVG with culling, not canvas, and when canvas would pay off) are not.
+- **Follow mode (Task 7).** You cannot follow another person's view yet.
+- **The rest of the e2e and docs pass (Task 8).** Two-browser tests cover pan and zoom, the marquee group move, per-user redo, the new shapes and export; the follow-mode test waits on Task 7, and ADR 0003 waits on the Task 6 load test.
+- **No authentication.** There are no accounts: any client the origin check lets in can join any room; per-user quotas need authenticated sockets.
+- **No canvas renderer.** The board is SVG with off-screen culling; a canvas renderer is out of scope for now (it is the open question of ADR 0003).
+- **No arrow binding.** Arrows do not stick to the shapes they point at.
+
 ## Run it
 
 Node 22+ (portless itself asks for 24 but runs on 22), pnpm 10 (`corepack enable`).
@@ -77,3 +104,7 @@ Each project has its own README: what it is, how to run and test it, and how it 
 | [Roadmap and what is left](docs/roadmap.md)          | what comes next, and an honest gap list                                                     |
 | [What changed from v1](docs/changes-from-v1.md)      | the 2022 vanilla-JS version and the review findings that drove the rewrite                  |
 | [QA captures](docs/qa)                               | before/after screenshots of the hub, the Nx terminal UI and `dev:doctor`                    |
+
+## License
+
+[MIT](LICENSE).
