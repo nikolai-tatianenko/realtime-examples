@@ -427,6 +427,17 @@ describe("copy and paste", () => {
     expect(readShapes(board)).toHaveLength(2);
   });
 
+  it("reads the board once per paste, not once per pasted shape, so a large import stays linear", () => {
+    const board = createBoard(new Y.Doc());
+    for (let i = 0; i < 50; i++) addShape(board, { ...rect, x: i });
+    const copies = readShapes(board);
+    const scans = vi.spyOn(board.shapes, Symbol.iterator);
+    const ids = pasteShapes(board, copies, 1, 1);
+    expect(ids).toHaveLength(50);
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(readShapes(board).map((s) => s.z)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
+  });
+
   it("keeps pasted shapes inside the world and respects the shape cap", () => {
     const board = createBoard(new Y.Doc());
     const id = addShape(board, { ...rect, x: BOARD_LIMITS.maxCoord - 40, y: -BOARD_LIMITS.maxCoord });

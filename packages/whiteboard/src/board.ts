@@ -75,12 +75,17 @@ function liveShape(board: Board, id: string): Y.Map<unknown> | undefined {
  * when given, so a shape drawn without them reads exactly like one drawn before they existed.
  */
 export function addShape(board: Board, shape: Omit<Shape, "id" | "z">): string {
+  return insertShape(board, shape, maxZ(board) + 1);
+}
+
+/** `addShape` with the `z` given, so a batch can find the top once instead of once per shape. */
+function insertShape(board: Board, shape: Omit<Shape, "id" | "z">, z: number): string {
   // 128 random bits as hex; unlike `crypto.randomUUID`, `getRandomValues` also works outside secure contexts (plain http)
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   board.doc.transact(() => {
     const props = new Y.Map<unknown>();
     const { type, x, y, w, h, color } = shape;
-    for (const [key, value] of Object.entries({ type, x, y, w, h, color, z: maxZ(board) + 1 })) props.set(key, value);
+    for (const [key, value] of Object.entries({ type, x, y, w, h, color, z })) props.set(key, value);
     if (type === "pen") props.set("points", shape.points ?? []);
     if (TEXT_TYPES.includes(type))
       props.set("text", new Y.Text((shape.text ?? "").slice(0, BOARD_LIMITS.maxNoteChars)));
@@ -209,6 +214,9 @@ const clampCoord = (n: number) => Math.max(-BOARD_LIMITS.maxCoord, Math.min(BOAR
 export function pasteShapes(board: Board, shapes: readonly Shape[], dx: number, dy: number): string[] {
   const ids: string[] = [];
   board.doc.transact(() => {
+    // Each copy goes on top of the last one. Finding the top once keeps a large paste or import linear: asking
+    // `addShape` for every copy re-read every shape each time, so 5 000 shapes took seconds.
+    let z = maxZ(board);
     for (const shape of shapes) {
       if (board.shapes.size >= BOARD_LIMITS.maxShapes) break;
       const { type, w, h, color, text, points, strokeWidth, fill } = shape; // a new id and z are assigned by addShape
@@ -219,19 +227,24 @@ export function pasteShapes(board: Board, shapes: readonly Shape[], dx: number, 
       // Shift as far as asked without pushing any edge of the box past the world.
       const mx = Math.max(-BOARD_LIMITS.maxCoord - x0, Math.min(dx, BOARD_LIMITS.maxCoord - x1));
       const my = Math.max(-BOARD_LIMITS.maxCoord - y0, Math.min(dy, BOARD_LIMITS.maxCoord - y1));
+      z += 1;
       ids.push(
-        addShape(board, {
-          type,
-          x: clampCoord(shape.x + mx),
-          y: clampCoord(shape.y + my),
-          w,
-          h,
-          color,
-          ...(text !== undefined && { text }),
-          ...(points && { points: [...points] }),
-          ...(strokeWidth !== undefined && { strokeWidth }),
-          ...(fill !== undefined && { fill }),
-        }),
+        insertShape(
+          board,
+          {
+            type,
+            x: clampCoord(shape.x + mx),
+            y: clampCoord(shape.y + my),
+            w,
+            h,
+            color,
+            ...(text !== undefined && { text }),
+            ...(points && { points: [...points] }),
+            ...(strokeWidth !== undefined && { strokeWidth }),
+            ...(fill !== undefined && { fill }),
+          },
+          z,
+        ),
       );
     }
   }, board.origin);

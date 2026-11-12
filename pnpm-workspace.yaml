@@ -11,3 +11,19 @@ onlyBuiltDependencies:
 # Nx's postinstall only warms its daemon; nothing here needs it.
 ignoredBuiltDependencies:
   - nx
+
+# Supply-chain rule: never resolve a version published less than a week ago (10080 minutes), so a compromised
+# release has time to be found and pulled before it can reach this repo. Checked 2026-11-11 against every locked
+# version; nx was pinned back to 24.0.4 and the young transitive versions re-resolved to older ones instead.
+minimumReleaseAge: 10080
+# Each entry below is too young today and could not be pinned back with every gate re-run. Remove an entry
+# once its date has passed (release time plus 7 days) and `pnpm install --lockfile-only` still succeeds.
+minimumReleaseAgeExclude:
+  # 1.65.0 (released 2026-11-05) is the version whose Chromium build the e2e suite runs on; going back to 1.64
+  # needs a different browser download and a full e2e re-run. Removable after 2026-11-12 21:00 UTC.
+  - playwright
+  - playwright-core
+  - "@playwright/test"
+  # 0.17.0 (released 2026-11-08) is the version pnpm dev, the dev dashboard and dev:doctor were checked against;
+  # no automated test covers the dev proxy. Removable after 2026-11-15 23:00 UTC.
+  - portless

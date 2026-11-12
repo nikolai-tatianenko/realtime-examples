@@ -16,6 +16,9 @@ import { textBox } from "./geometry";
 import { toolAfterCreate, useBoard } from "./useBoard";
 import { shortcutFor } from "./shortcuts";
 
+/** A test that fills the board to `maxShapes`; see its comment. */
+const FULL_BOARD_TIMEOUT_MS = 30_000;
+
 const me: DocPeer = { name: "Ada", color: "#aa3300" };
 let board: Board;
 let awareness: Awareness;
@@ -1698,15 +1701,21 @@ describe("useBoard importShapes", () => {
     expect(readShapes(board)).toHaveLength(1); // only the import went; the earlier shape stayed
   });
 
-  it("never grows the board past maxShapes", () => {
-    const { result } = setup();
-    let added: number | "doc-full" = 0;
-    act(() => void (added = result.current.importShapes(imported(BOARD_LIMITS.maxShapes - 1))));
-    expect(added).toBe(BOARD_LIMITS.maxShapes - 1);
-    act(() => void (added = result.current.importShapes(imported(5))));
-    expect(added).toBe(1);
-    expect(readShapes(board)).toHaveLength(BOARD_LIMITS.maxShapes);
-  });
+  // Importing 4 999 shapes (measured, then written) takes about 2 s under v8 coverage on an idle machine, and several
+  // times that while every package's tests share the CPU; the default 5 s timeout failed it on load alone.
+  it(
+    "never grows the board past maxShapes",
+    () => {
+      const { result } = setup();
+      let added: number | "doc-full" = 0;
+      act(() => void (added = result.current.importShapes(imported(BOARD_LIMITS.maxShapes - 1))));
+      expect(added).toBe(BOARD_LIMITS.maxShapes - 1);
+      act(() => void (added = result.current.importShapes(imported(5))));
+      expect(added).toBe(1);
+      expect(readShapes(board)).toHaveLength(BOARD_LIMITS.maxShapes);
+    },
+    FULL_BOARD_TIMEOUT_MS,
+  );
 
   it("refuses, and writes nothing, an import the server would refuse as too large for the document", () => {
     const { result } = setup();
