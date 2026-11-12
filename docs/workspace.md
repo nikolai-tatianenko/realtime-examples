@@ -26,7 +26,7 @@ The full rules, the alternatives (a server-enforced lock, last-write-wins, tldra
 
 **Known limits, stated plainly:**
 
-- **Caps bound resources, not abuse by many addresses.** Workspaces (1 000), open rooms (200), document size (8 MiB encoded, 500 000 Yjs structs) and connections per address are capped, so one source cannot exhaust memory or disk. Many addresses can still fill the shared caps, and per-user quotas need authenticated sockets (roadmap #4).
+- **Caps bound resources, not abuse by many addresses.** Workspaces (1 000), open rooms (200), rooms on disk (1 000, new rooms past it are refused with 1013), document size (8 MiB encoded, 500 000 Yjs structs) and connections per address are capped, so one source cannot exhaust memory or disk. Many addresses can still fill the shared caps, and per-user quotas need authenticated sockets (roadmap #4).
 - **A corrupt snapshot takes its room offline.** If a room's file on disk cannot be read as a Yjs document, the server refuses that room (close code 1011) and leaves the file alone for someone to recover by hand, rather than starting the room empty and overwriting it. Other rooms are unaffected.
 - **A room that cannot be saved stays in memory.** When a snapshot write fails (disk full, permissions), the room is kept and the write is retried with a growing delay up to a minute, so nothing is lost but memory is held until the disk recovers.
 - **Colours other people choose are not checked for contrast.** The palette and the guest colours all keep 3:1 on both themes, but a client may publish any `#rrggbb`. Their selection outline sits on a halo in the board's own colour, so it stays visible, but a very dark or very light custom colour can be faint in one theme.

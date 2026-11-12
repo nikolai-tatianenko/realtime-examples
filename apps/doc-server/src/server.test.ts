@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -841,6 +842,99 @@ describe("doc server under load and failure", () => {
     second.send(syncFrame(2, textUpdate("B".repeat(1500))));
     expect(await closeCode(second)).toBe(1009);
     expect(watcher.text.toString()).not.toContain("B");
+  });
+
+  describe("rooms on disk", () => {
+    const snapshots = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".bin"));
+    /**
+     * Opens `room`, sends one tiny update and resolves with "saved" once its snapshot is on disk (then disconnects,
+     * so the room is unloaded and only its file stays), or with the close code if the server refuses the socket.
+     */
+    const writeOnce = async (port: number, dir: string, room: string): Promise<"saved" | number> => {
+      const ws = await rawSocket(port, room);
+      const closed = closeCode(ws);
+      ws.send(syncFrame(2, textUpdate(room)));
+      const saved = new Promise<"saved">((resolve) => {
+        const timer = setInterval(() => {
+          if (!existsSync(join(dir, `${room}.bin`))) return;
+          clearInterval(timer);
+          resolve("saved");
+        }, 20);
+        void closed.then(() => clearInterval(timer));
+      });
+      const outcome = await Promise.race([saved, closed]);
+      if (outcome === "saved") {
+        ws.close();
+        await closed;
+      }
+      return outcome;
+    };
+
+    it("refuses a new room with 1013 once the snapshots on disk reach the cap, so the directory stays bounded", async () => {
+      const { server, dir } = await boot(undefined, 0, { maxRoomsOnDisk: 3 });
+      const outcomes: Array<"saved" | number> = [];
+      for (let i = 0; i < 6; i++) outcomes.push(await writeOnce(server.port, dir, `spam-${i}`));
+
+      expect(outcomes).toEqual(["saved", "saved", "saved", 1013, 1013, 1013]);
+      await new Promise((r) => setTimeout(r, 400)); // past the save debounce
+      expect(snapshots(dir)).toHaveLength(3);
+    });
+
+    it("counts a loaded room that is not saved yet, so simultaneous new rooms cannot overshoot the cap", async () => {
+      const { server, dir } = await boot(undefined, 0, { maxRoomsOnDisk: 2 });
+      const a = await rawSocket(server.port, "fresh-a");
+      const b = await rawSocket(server.port, "fresh-b"); // neither has written anything yet
+
+      expect(await closeCode(await rawSocket(server.port, "fresh-c"))).toBe(1013);
+      a.send(syncFrame(2, textUpdate("a")));
+      b.send(syncFrame(2, textUpdate("b")));
+      await expect.poll(() => snapshots(dir).length).toBe(2);
+    });
+
+    it("still lets a registered workspace and an already saved room connect at the cap, also after a restart", async () => {
+      const first = await boot(undefined, 0, { maxRoomsOnDisk: 2 });
+      const res = await fetch(`http://127.0.0.1:${first.server.port}/rooms`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Team board" }),
+      });
+      const { id } = (await res.json()) as { id: string };
+      for (const room of ["kept-1", "kept-2"])
+        expect(await writeOnce(first.server.port, first.dir, room)).toBe("saved");
+      expect(await closeCode(await rawSocket(first.server.port, "one-too-many"))).toBe(1013);
+
+      expect(await writeOnce(first.server.port, first.dir, id)).toBe("saved"); // registered: allowed past the cap
+      const old = client(first.server.port, "kept-1");
+      await synced(old.provider);
+      expect(old.text.toString()).toBe("kept-1");
+      old.provider.destroy();
+      await first.server.close();
+      servers.splice(servers.indexOf(first.server), 1);
+
+      // The known rooms are read from the directory at startup: the cap still holds and saved rooms still open.
+      const second = await boot(first.dir, 0, { maxRoomsOnDisk: 2 });
+      expect(await closeCode(await rawSocket(second.server.port, "one-too-many"))).toBe(1013);
+      const again = client(second.server.port, "kept-2");
+      await synced(again.provider);
+      expect(again.text.toString()).toBe("kept-2");
+      const workspace = client(second.server.port, id);
+      await synced(workspace.provider);
+      expect(snapshots(first.dir).sort()).toEqual([`${id}.bin`, "kept-1.bin", "kept-2.bin"].sort());
+    });
+
+    it("leaves nothing in memory or on disk for a socket refused at the cap", async () => {
+      const { server, dir } = await boot(undefined, 0, { maxRoomsOnDisk: 1 });
+      expect(await writeOnce(server.port, dir, "only")).toBe("saved");
+      await expect.poll(() => server.openRooms()).toBe(0);
+
+      const refused = await rawSocket(server.port, "refused");
+      refused.send(syncFrame(2, textUpdate("never stored")));
+      expect(await closeCode(refused)).toBe(1013);
+      expect(server.openRooms()).toBe(0);
+      expect(server.stats("refused").connections).toBe(0);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(snapshots(dir)).toEqual(["only.bin"]);
+    });
   });
 
   it("allows the development clients from localhost and from 127.0.0.1 by default", () => {

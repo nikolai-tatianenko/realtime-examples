@@ -22,4 +22,16 @@ describe("cachedModifiedAt", () => {
     expect(cache.get("notes")).toEqual(new Date(5_000));
     expect(read).not.toHaveBeenCalled();
   });
+
+  it("keeps entries only for rooms it tracks, so saves of ad hoc rooms cannot grow it", () => {
+    const read = vi.fn(() => null);
+    const cache = cachedModifiedAt(read, (room) => room === "notes");
+
+    for (let i = 0; i < 1_000; i++) cache.touch(`ad-hoc-${i}`, new Date(5_000));
+    cache.touch("notes", new Date(6_000));
+
+    expect(cache.get("ad-hoc-0")).toBeNull(); // not remembered: read from disk when asked, and not kept either
+    expect(cache.get("notes")).toEqual(new Date(6_000));
+    expect(cache.size).toBe(1);
+  });
 });
