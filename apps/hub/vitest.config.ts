@@ -7,10 +7,11 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/**/*.test.{ts,tsx}", "src/setupTests.ts"],
+      // src/app holds the Next.js route shells (layout, pages), built by Next and covered by the build, not by Vitest.
+      exclude: ["src/**/*.test.{ts,tsx}", "src/setupTests.ts", "src/app/**"],
       reporter: ["text-summary", "json-summary", "lcov"],
       reportsDirectory: "coverage",
-      // Measured 2026-11-10: lines 97.87, statements 97.39, functions 98.14, branches 89.06.
+      // Measured 2026-11-11, route shells excluded: lines 100, statements 99.11, functions 100, branches 89.06.
       thresholds: { lines: 95, statements: 95, functions: 96, branches: 87 },
     },
   },

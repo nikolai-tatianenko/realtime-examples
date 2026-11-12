@@ -12,6 +12,7 @@
 | Build            | `pnpm build`                             | `targetDefaults` in [`nx.json`](../nx.json)                                                        |
 | End to end       | `pnpm e2e`                               | [`playwright.config.ts`](../playwright.config.ts), [`e2e/`](../e2e)                                |
 | All of the above | `pnpm verify`, then `pnpm e2e`           | root [`package.json`](../package.json)                                                             |
+| Dependency age   | `pnpm install` (any resolve)             | `minimumReleaseAge` in [`pnpm-workspace.yaml`](../pnpm-workspace.yaml)                             |
 | CI               | every push to `main` and every PR        | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)                                          |
 
 ## Conventional commits
@@ -21,6 +22,10 @@ Every commit is `type(scope): subject` ([Conventional Commits](https://www.conve
 ## Coverage
 
 `pnpm coverage` runs `vitest run --coverage` (v8) in every project through Nx, so an unchanged project replays its report from the cache (`{projectRoot}/coverage` is a cached output). Each project fails under its own thresholds, set just below what it measured when they were introduced, so coverage can only go up. `pnpm coverage:summary` prints one line per project.
+
+## Dependency age
+
+pnpm never resolves a version published less than a week ago (`minimumReleaseAge: 10080` minutes in [`pnpm-workspace.yaml`](../pnpm-workspace.yaml)), so a hijacked release has time to be noticed and pulled before it can land here. Each exclusion in `minimumReleaseAgeExclude` carries its reason and the date after which it can go. Checked by `pnpm install --lockfile-only` (keeps the lockfile) and by a fresh resolve without the lockfile (picks only old enough versions, apart from the exclusions). Why, and what it costs: [ADR 0005](adr/0005-minimum-release-age.md).
 
 ## Module boundaries
 
