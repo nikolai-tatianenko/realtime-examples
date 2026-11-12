@@ -12,6 +12,8 @@ const perIp = positiveInt(process.env.LIMIT_MAX_CONNECTIONS_PER_IP);
 const perIpPerRoom = positiveInt(process.env.LIMIT_MAX_CONNECTIONS_PER_IP_PER_ROOM);
 if (perIp) limits.maxConnectionsPerIp = perIp;
 if (perIpPerRoom) limits.maxConnectionsPerIpPerRoom = perIpPerRoom;
+const roomsOnDisk = positiveInt(process.env.LIMIT_MAX_ROOMS_ON_DISK);
+if (roomsOnDisk) limits.maxRoomsOnDisk = roomsOnDisk;
 
 const host = process.env.HOST ?? "127.0.0.1";
 const server = await startDocServer({

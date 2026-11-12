@@ -63,6 +63,13 @@ export interface DocServerLimits {
   maxStructsPerRoom: number;
   /** Rooms open at once in this process; a connection that would open another is closed with 1013. */
   maxRooms: number;
+  /**
+   * Rooms with a snapshot on disk, plus new rooms open but not saved yet. A connection to a room that is not open,
+   * not a registered workspace and not on disk would add one, and is closed with 1013 once the count reaches this.
+   * Registered workspaces and saved rooms always open (`maxWorkspaces` bounds the former), so the data directory
+   * holds at most `maxRoomsOnDisk + maxWorkspaces` snapshots. Unlike `maxRooms`, closing a room does not free a slot.
+   */
+  maxRoomsOnDisk: number;
   /** Workspaces the registry holds; `POST /rooms` answers 507 beyond it. */
   maxWorkspaces: number;
   /** Workspace creations per source address per minute; `POST /rooms` answers 429 beyond it. */
@@ -92,6 +99,7 @@ const DEFAULT_LIMITS: DocServerLimits = {
   maxDocBytes: BOARD_LIMITS.maxDocBytes,
   maxStructsPerRoom: 500_000,
   maxRooms: 200,
+  maxRoomsOnDisk: 1000,
   maxWorkspaces: DEFAULT_MAX_WORKSPACES,
   maxCreatesPerMinute: MAX_CREATES_PER_WINDOW,
   maxSyncRequestsPerConn: 2,
@@ -199,6 +207,14 @@ export async function startDocServer({
   const store = createStore(dataDir);
   const registry = createRegistry(dataDir, { maxWorkspaces: limits.maxWorkspaces });
   const rooms = new Map<string, Room>();
+  /**
+   * Rooms with a snapshot on disk: read from the directory once here, then added to by each first save, never read
+   * again per connection. `unsaved` holds the new rooms that are open but have not been written yet; both count
+   * against `maxRoomsOnDisk`. Admission and `getRoom` run in one synchronous step, so simultaneous connections
+   * cannot overshoot the cap: each new room is counted before the next connection is looked at.
+   */
+  const onDisk = new Set(store.list());
+  const unsaved = new Set<string>();
   const allowCreate = createCreationLimiter(limits.maxCreatesPerMinute);
 
   const httpServer = createServer((req, res) => {
@@ -218,7 +234,10 @@ export async function startDocServer({
   });
 
   /** When each room's snapshot was last written: read from disk once per room, then kept up to date by `flush`. */
-  const modified = cachedModifiedAt((room) => store.modifiedAt(room));
+  const modified = cachedModifiedAt(
+    (room) => store.modifiedAt(room),
+    (room) => registry.get(room) !== undefined,
+  );
   let closing = false;
 
   /**
@@ -244,6 +263,8 @@ export async function startDocServer({
     }
     room.dirty = false;
     room.retryMs = 0;
+    onDisk.add(name);
+    unsaved.delete(name);
     modified.touch(name);
     return true;
   }
@@ -255,6 +276,7 @@ export async function startDocServer({
     room.awareness.destroy();
     room.doc.destroy();
     rooms.delete(name);
+    unsaved.delete(name); // closed without a single edit: nothing was written, so it no longer counts
   }
 
   function getRoom(name: string): Room {
@@ -491,6 +513,8 @@ export async function startDocServer({
     ) {
       return ws.close(1013, "too many connections");
     }
+    const isNew = !existing && !onDisk.has(name) && registry.get(name) === undefined;
+    if (isNew && onDisk.size + unsaved.size >= limits.maxRoomsOnDisk) return ws.close(1013, "too many rooms");
 
     let room: Room;
     try {
@@ -501,6 +525,7 @@ export async function startDocServer({
       console.error(`[doc] could not load room "${name}"; refusing connections to it:`, error);
       return ws.close(1011, "room unavailable");
     }
+    if (isNew) unsaved.add(name);
     ips.set(ws, ip);
     ipTotals.set(ip, (ipTotals.get(ip) ?? 0) + 1);
     room.conns.set(ws, new Set());
@@ -590,6 +615,8 @@ export async function startDocServer({
 
   return {
     port: typeof address === "object" && address ? address.port : port,
+    /** Rooms held in memory, for tests. */
+    openRooms: () => rooms.size,
     /** Counters for one room, for tests and for the metrics roadmap item. */
     stats: (room: string) => {
       const r = rooms.get(room);
