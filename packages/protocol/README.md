@@ -15,7 +15,7 @@ Types and zod schemas for every message between a client and a server: chat even
 ## Test
 
 ```bash
-pnpm nx run lib-protocol:test       # 55 tests: sizes, ids, room names, who a peer may claim to be
+pnpm nx run lib-protocol:test       # 83 tests: sizes, ids, room names, who a peer may claim to be
 pnpm nx run lib-protocol:coverage   # the same with v8 coverage and this project's thresholds
 pnpm nx run lib-protocol:lint
 pnpm nx run lib-protocol:typecheck

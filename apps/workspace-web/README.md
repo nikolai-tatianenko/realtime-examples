@@ -1,6 +1,6 @@
 # Workspace with a whiteboard
 
-A dashboard of shared workspaces with who is in each right now, and a workspace page with a rich-text document and a whiteboard side by side: pen, shapes, arrows, notes; select, move, resize, recolour, bring to front, delete; per-user undo. Conflicts are prevented with presence, resolved by the CRDT and shown to the user.
+A dashboard of shared workspaces with who is in each right now, and a workspace page with a rich-text document and a whiteboard side by side: pen, rectangle, ellipse, diamond, arrow, line, notes and free text, with stroke width and fill; an infinite board with pan and zoom (local to each person); select one shape or many (marquee, Tab from the keyboard), move, resize, recolour, bring to front, duplicate, copy and paste, delete; per-user undo and redo and keyboard shortcuts; export to SVG, PNG and JSON and import JSON. The tools sit in a floating dock over the board, and only shapes in or near the view are drawn. Conflicts are prevented with presence, resolved by the CRDT and shown to the user.
 
 | Package                   | Nx project      | Tags                          | `pnpm dev`                        | `pnpm dev:ports` |
 | ------------------------- | --------------- | ----------------------------- | --------------------------------- | ---------------- |
@@ -17,7 +17,7 @@ pnpm nx run web-workspace:dev  # starts ws-sync first and waits for it
 ## Test
 
 ```bash
-pnpm nx run web-workspace:test       # 224 tests: gestures, soft lock, notices, Restore, undo, keyboard, hydration, colour contrast
+pnpm nx run web-workspace:test       # 422 tests: gestures, camera, multi-select, soft lock, notices, Restore, undo and redo, shortcuts, export and import, culling, hydration, colour contrast
 pnpm nx run web-workspace:coverage   # the same with v8 coverage and this project's thresholds
 pnpm nx run web-workspace:lint
 pnpm nx run web-workspace:typecheck

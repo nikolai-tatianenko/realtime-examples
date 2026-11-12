@@ -17,7 +17,7 @@ Uses [`@realtime/protocol`](../protocol).
 ## Test
 
 ```bash
-pnpm nx run lib-whiteboard:test       # 31 tests on two in-memory replicas: merge, convergence, delete wins, note text, order, per-user undo
+pnpm nx run lib-whiteboard:test       # 54 tests on two in-memory replicas: merge, convergence, delete wins, note text, order, per-user undo
 pnpm nx run lib-whiteboard:coverage   # the same with v8 coverage and this project's thresholds
 pnpm nx run lib-whiteboard:lint
 pnpm nx run lib-whiteboard:typecheck
