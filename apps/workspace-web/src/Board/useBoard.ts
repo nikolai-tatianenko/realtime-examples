@@ -2,6 +2,7 @@ import type { DocSession } from "@realtime/collab-editor";
 import {
   awarenessStateSchema,
   BOARD_LIMITS,
+  clampCoord,
   FILLABLE_TYPES,
   STROKED_TYPES,
   type DocPeer,
@@ -253,7 +254,8 @@ export function useBoard(board: Board, awareness: Awareness, me: DocPeer, zoom =
     timer.current = null;
     if (!pending.current) return;
     lastSent.current = Date.now();
-    awareness.setLocalStateField("pointer", pending.current);
+    // Clamped: a view followed to the edge of the board puts the pointer past it, and the server rejects such a state.
+    awareness.setLocalStateField("pointer", { x: clampCoord(pending.current.x), y: clampCoord(pending.current.y) });
     pending.current = null;
   }, [awareness]);
   const publishPointer = useCallback(

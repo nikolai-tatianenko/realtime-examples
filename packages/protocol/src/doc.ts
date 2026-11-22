@@ -18,8 +18,22 @@ const shapeIdSchema = z.string().min(1).max(64);
 const shapeIdsSchema = z.array(shapeIdSchema).max(BOARD_LIMITS.maxSelection);
 
 /**
+ * The part of the board a person is looking at: the world point at the centre of their view and their zoom. It travels
+ * in awareness so others can follow it; bounds are the board's own coordinate limit, so a hostile client cannot throw a follower to
+ * a place where the follower's own pointer would no longer pass this schema.
+ */
+export const viewportSchema = z
+  .object({
+    x: z.number().finite().min(-BOARD_LIMITS.maxCoord).max(BOARD_LIMITS.maxCoord),
+    y: z.number().finite().min(-BOARD_LIMITS.maxCoord).max(BOARD_LIMITS.maxCoord),
+    zoom: z.number().finite().min(0.1).max(8),
+  })
+  .strict();
+export type Viewport = z.infer<typeof viewportSchema>;
+
+/**
  * The only fields a client may publish in awareness: its identity, its text selection (y-prosemirror's `cursor`)
- * and its whiteboard state (pointer, selected shapes, shapes being dragged, active tool).
+ * and its whiteboard state (pointer, selected shapes, shapes being dragged, active tool, the view others may follow).
  */
 export const awarenessStateSchema = z
   .object({
@@ -33,6 +47,7 @@ export const awarenessStateSchema = z
       .nullable()
       .optional(),
     tool: toolSchema.nullable().optional(),
+    viewport: viewportSchema.nullable().optional(),
   })
   .strict();
 

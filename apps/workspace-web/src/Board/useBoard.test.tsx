@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { BOARD_LIMITS, type DocPeer, type Shape } from "@realtime/protocol";
+import { awarenessStateSchema, BOARD_LIMITS, type DocPeer, type Shape } from "@realtime/protocol";
 import {
   addShape,
   createBoard,
@@ -441,6 +441,13 @@ describe("useBoard awareness", () => {
     expect(awareness.getLocalState()!.pointer).toEqual({ x: 1, y: 1 });
     act(() => void vi.advanceTimersByTime(40));
     expect(awareness.getLocalState()!.pointer).toEqual({ x: 2, y: 2 });
+  });
+
+  it("keeps the published pointer inside the board limit, so the server accepts the state", () => {
+    const { result } = setup();
+    act(() => result.current.handlers.onPointerMove({ x: 150_000, y: -150_000 }));
+    expect(awareness.getLocalState()!.pointer).toEqual({ x: BOARD_LIMITS.maxCoord, y: -BOARD_LIMITS.maxCoord });
+    expect(awarenessStateSchema.safeParse(awareness.getLocalState()).success).toBe(true);
   });
 
   it("clears the pointer when it leaves the board and publishes the tool", () => {

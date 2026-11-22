@@ -911,3 +911,17 @@ button:disabled {
     margin-left: 0;
   }
 }
+
+.follow-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+.follow-bar button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8125rem;
+}

@@ -58,7 +58,9 @@ export interface Shape {
   fill?: Fill;
 }
 
-const clamp = (n: number) => Math.max(-BOARD_LIMITS.maxCoord, Math.min(BOARD_LIMITS.maxCoord, n));
+/** `n` cut to the board's coordinate limit, so a value computed locally can never fail the awareness schema. */
+export const clampCoord = (n: number) => Math.max(-BOARD_LIMITS.maxCoord, Math.min(BOARD_LIMITS.maxCoord, n));
+const clamp = clampCoord;
 
 /** A finite number clamped to the board; non-finite values are rejected rather than repaired. */
 const coord = z.number().finite().transform(clamp);

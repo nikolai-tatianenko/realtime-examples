@@ -103,3 +103,14 @@ export function saveCamera(workspace: string, camera: Camera): void {
     /* private mode or quota: the view just starts fitted next time */
   }
 }
+
+/** The camera whose view is centred on world point (`cx`, `cy`) at `zoom` (clamped to 0.1-8) on a surface of `size`. */
+export function centerOn(size: SurfaceSize, cx: number, cy: number, zoom: number): Camera {
+  const z = clampZoom(zoom);
+  return { x: cx - size.width / (2 * z), y: cy - size.height / (2 * z), zoom: z };
+}
+
+/** The world point at the centre of the view of `camera` on a surface of `size`. */
+export function centerOf(camera: Camera, size: SurfaceSize): Point {
+  return { x: camera.x + size.width / (2 * camera.zoom), y: camera.y + size.height / (2 * camera.zoom) };
+}
