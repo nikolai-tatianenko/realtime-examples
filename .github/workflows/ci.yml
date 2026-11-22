@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # nrwl/nx-set-shas reads past workflow runs to find the last green main
 
 jobs:
   checks:
