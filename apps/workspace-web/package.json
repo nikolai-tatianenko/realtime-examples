@@ -17,7 +17,7 @@
     "@realtime/protocol": "workspace:*",
     "@realtime/whiteboard": "workspace:*",
     "@tiptap/react": "^3.32.2",
-    "next": "^16.4.3",
+    "next": "^16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "yjs": "^13.6.33"
