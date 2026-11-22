@@ -47,7 +47,7 @@ export interface BoardViewProps {
   camera: Camera;
   /** The surface size in screen pixels; with the camera it gives the SVG `viewBox`. */
   size: SurfaceSize;
-  cameraActions: CameraActions;
+  cameraActions: Omit<CameraActions, "centerOn">;
   /** The SVG element, shared with the code that measures it. Optional: the view keeps its own when absent. */
   surfaceRef?: RefObject<SVGSVGElement | null>;
   /** What the shape toolbar does to the selected shapes (all of them). */

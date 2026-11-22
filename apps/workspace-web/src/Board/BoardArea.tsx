@@ -8,6 +8,8 @@ import { useFileTransfer } from "./useFileTransfer";
 import { Notices } from "./Notices";
 import { useBoard } from "./useBoard";
 import { useCamera } from "./useCamera";
+import { FollowBar } from "./FollowBar";
+import { useFollow } from "./useFollow";
 
 /** Props for {@link BoardArea}. */
 export interface BoardAreaProps {
@@ -23,10 +25,12 @@ export interface BoardAreaProps {
 export function BoardArea({ board, session, me }: BoardAreaProps) {
   const surface = useRef<SVGSVGElement>(null);
   const { camera, size, actions } = useCamera(session.provider.roomname ?? "", surface);
+  const follow = useFollow(session.provider.awareness, camera, size, actions);
   const b = useBoard(board, session.provider.awareness, me, camera.zoom);
   const files = useFileTransfer(b.shapes, b.importShapes);
   return (
     <div className="board-area" data-test-id="board-area">
+      <FollowBar follow={follow} />
       <BoardView
         shapes={b.shapes}
         tool={b.tool}
@@ -45,7 +49,7 @@ export function BoardArea({ board, session, me }: BoardAreaProps) {
         handlers={b.handlers}
         camera={camera}
         size={size}
-        cameraActions={actions}
+        cameraActions={follow.actions}
         surfaceRef={surface}
         onToolChange={b.setTool}
         onNoteText={b.setNoteText}

@@ -37,6 +37,7 @@
     "commit": "cz",
     "commitlint:last": "commitlint --last --verbose",
     "e2e": "playwright test",
+    "e2e:perf": "E2E_PERF=1 playwright test --workers=1",
     "prepare": "husky"
   },
   "devDependencies": {

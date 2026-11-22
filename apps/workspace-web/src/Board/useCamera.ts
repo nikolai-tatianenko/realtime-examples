@@ -8,6 +8,7 @@ import {
   panBy,
   saveCamera,
   zoomAt,
+  centerOn,
   type Camera,
   type SurfaceSize,
 } from "./camera";
@@ -22,6 +23,8 @@ export interface CameraActions {
   zoomBy(factor: number): void;
   /** Shows the whole initial board again. */
   reset(): void;
+  /** Shows the world point (`cx`, `cy`) at the centre of the surface at `zoom`, without remembering it. */
+  centerOn(cx: number, cy: number, zoom: number): void;
 }
 
 /**
@@ -82,6 +85,13 @@ export function useCamera(workspace: string, surface: RefObject<SVGSVGElement | 
         apply(zoomAt(latest.current, r, r.left + r.width / 2, r.top + r.height / 2, factor));
       },
       reset: () => apply(fitCamera(rect())),
+      centerOn: (cx, cy, zoom) => {
+        // A followed view is the other person's, so it is shown but not saved as this person's own.
+        const r = rect();
+        const next = centerOn(r, cx, cy, zoom);
+        latest.current = next;
+        setCamera(next);
+      },
     };
   }, [workspace, surface]);
 

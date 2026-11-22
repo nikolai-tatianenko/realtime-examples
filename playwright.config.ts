@@ -6,6 +6,9 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "e2e",
+  // The load test (`pnpm e2e:perf`) is timing-sensitive, so it stays out of the default run and CI.
+  testMatch: process.env.E2E_PERF ? /perf\.spec\.ts$/ : undefined,
+  testIgnore: process.env.E2E_PERF ? undefined : /perf\.spec\.ts$/,
   outputDir: "test-results",
   globalSetup: "./e2e/support/global-setup.ts",
   // Retries would hide flakes; a flaky test is fixed at the root instead.
