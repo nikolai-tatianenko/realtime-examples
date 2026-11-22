@@ -9,7 +9,6 @@ reports
 apps/chat-server/data
 .remember
 .playwright-mcp
-.jellybot
 apps/doc-server/data
 next-env.d.ts
 e2e/.output
