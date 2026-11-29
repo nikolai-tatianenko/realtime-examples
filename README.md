@@ -4,6 +4,20 @@
 
 ![Two people editing the same workspace: a shared document, a whiteboard with a selected shape, the other person's cursor and name, and a floating toolbar](apps/hub/public/shots/workspace.png)
 
+## At a glance
+
+| Capability                                          | What you see                                                                                                        |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Shared document and whiteboard** in one workspace | Text, shapes, notes, pen strokes; everyone's cursor, name and selection live                                        |
+| **Conflicts handled and shown**                     | A soft lock with the holder's name, delete wins with a Restore button, per-user undo, offline edits merge on return |
+| **Infinite board**                                  | Pan, zoom, multi-select, copy and paste, export SVG, PNG and JSON, **Follow** another person's view                 |
+| **Proven, not claimed**                             | 772 unit tests, 32 end-to-end tests in two and three real browsers, and a measured 2 000-shape load test            |
+| **Servers that distrust every client**              | Strict schemas, size and room caps, origin checks ([ADR 0002](docs/adr/0002-board-conflict-rules.md))               |
+
+![Two browser windows side by side: one person drags a shape, the other sees a dashed outline with the first person's name on it](docs/img/conflict-demo.png)
+
+_Same workspace, two people. One holds a shape; the other sees who has it and cannot grab it. If a race gets through anyway, both screens converge and the loser is told._
+
 **For reviewers.** The point is the decisions, not the demos: where the contract lives, who owns state, how bad input is refused, what happens on reconnect, and what is deliberately not solved yet ([What is left](docs/roadmap.md#what-is-left)). The same problem, many writers on one state, is solved three ways on purpose, and each trade-off is pinned by a test and written down in an [ADR](docs/adr/). A fifteen-minute reading path:
 
 1. [ADR 0001](docs/adr/0001-crdt-for-documents-lww-for-cells.md) and [ADR 0002](docs/adr/0002-board-conflict-rules.md): why a CRDT for text and shapes, why last-write-wins for table cells, and what the user is told when someone has to lose.
